@@ -1,0 +1,130 @@
+# ======================
+# Python
+# ======================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+*.log
+
+# ======================
+# Virtual Environment
+# ======================
+venv/
+ENV/
+.env
+.venv
+env.bak/
+venv.bak/
+
+# ======================
+# IDE / Editors
+# ======================
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ======================
+# Logs and Databases
+# ======================
+log/
+*.log
+# 开发数据库、生产数据备份（database/backup/）整体忽略
+database/
+
+# ======================
+# Data & Output Files (通常不提交)
+# ======================
+data/
+# 例外：app/data/ 是随仓库分发的内置静态数据（阿里云地域兜底），必须入库
+!app/data/
+download/
+modules/sender/*.pyc
+modules/__pycache__/
+script/*.log
+*.xlsx
+*.csv
+*.xls
+
+# 例外：如果你希望保留某些模板数据文件，可以取消注释下面这行
+# !data/example_template.xlsx
+
+# ======================
+# 本地工作文件（不随仓库发布）
+# ======================
+TODO.md
+# agent 本地上下文（不入库，与 CID 仓做法一致）
+CLAUDE.md
+# 前公司生产数据备份与本地存档（见 backup/README.md，严禁提交）
+backup/
+# 纯本地 HTTP 调试文件
+script/test.http
+
+# ======================
+# Docker
+# ======================
+.dockerignore
+docker-compose.override.yml
+
+# ======================
+# OS Generated
+# ======================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ======================
+# Local config overrides
+# ======================
+config_local.py
+instance/
+*.key
+*.pem
+secrets.json
+.env.*
+!.env.example
+credentials*
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ======================
+# Coverage reports
+# ======================
+htmlcov/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+
+# ======================
+# Pytest
+# ======================
+.pytest_cache/

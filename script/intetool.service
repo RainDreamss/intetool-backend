@@ -1,0 +1,26 @@
+[Unit]
+Description=InteTool Backend (gunicorn)
+After=network.target mysql.service
+# Wants：start 本服务连带拉起 mysql（测试库，非常驻）；弱依赖，mysql 起不来也不阻塞本服务
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=crazy
+Group=crazy
+WorkingDirectory=/home/crazy/workspace/intetool-backend
+Environment=FLASK_CONFIG=development
+# 生产同构入口：gunicorn 打 run:app（run.py 模块级暴露 app，无需另建 wsgi.py）。
+# 1 worker + 8 threads：个人并发量级，云调用 I/O 密集；timeout 120：带宽查询可能超默认 30s。
+# 开发热重载请用 python run.py / flask --reload，不走本服务。
+ExecStart=/home/crazy/workspace/.venv/bin/gunicorn --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:5000 --access-logfile - --error-logfile - run:app
+Restart=always
+RestartSec=10
+KillMode=mixed
+TimeoutStopSec=30
+# 停耦合（后端停 → mysql 停）由 mysql 侧 drop-in 的 PartOf=intetool.service 实现，
+# 见 script/mysql-intetool-coupling.conf（ExecStopPost 以 User=crazy 运行，
+# 无权停系统服务，勿改回该方案）。
+
+[Install]
+WantedBy=multi-user.target

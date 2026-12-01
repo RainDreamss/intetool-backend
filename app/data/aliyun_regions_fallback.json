@@ -1,0 +1,167 @@
+[
+  {
+    "LocalName": "华北1（青岛）",
+    "RegionEndpoint": "ecs.cn-qingdao.aliyuncs.com",
+    "RegionId": "cn-qingdao"
+  },
+  {
+    "LocalName": "华北2（北京）",
+    "RegionEndpoint": "ecs.cn-beijing.aliyuncs.com",
+    "RegionId": "cn-beijing"
+  },
+  {
+    "LocalName": "华北3（张家口）",
+    "RegionEndpoint": "ecs.cn-zhangjiakou.aliyuncs.com",
+    "RegionId": "cn-zhangjiakou"
+  },
+  {
+    "LocalName": "华北5（呼和浩特）",
+    "RegionEndpoint": "ecs.cn-huhehaote.aliyuncs.com",
+    "RegionId": "cn-huhehaote"
+  },
+  {
+    "LocalName": "华北6（乌兰察布）",
+    "RegionEndpoint": "ecs.cn-wulanchabu.aliyuncs.com",
+    "RegionId": "cn-wulanchabu"
+  },
+  {
+    "LocalName": "华东1（杭州）",
+    "RegionEndpoint": "ecs.aliyuncs.com",
+    "RegionId": "cn-hangzhou"
+  },
+  {
+    "LocalName": "华东2（上海）",
+    "RegionEndpoint": "ecs.cn-shanghai.aliyuncs.com",
+    "RegionId": "cn-shanghai"
+  },
+  {
+    "LocalName": "华东5（南京-本地地域）",
+    "RegionEndpoint": "ecs.cn-nanjing.aliyuncs.com",
+    "RegionId": "cn-nanjing"
+  },
+  {
+    "LocalName": "华南1（深圳）",
+    "RegionEndpoint": "ecs.cn-shenzhen.aliyuncs.com",
+    "RegionId": "cn-shenzhen"
+  },
+  {
+    "LocalName": "华南2（河源）",
+    "RegionEndpoint": "ecs.cn-heyuan.aliyuncs.com",
+    "RegionId": "cn-heyuan"
+  },
+  {
+    "LocalName": "华南3（广州）",
+    "RegionEndpoint": "ecs.cn-guangzhou.aliyuncs.com",
+    "RegionId": "cn-guangzhou"
+  },
+  {
+    "LocalName": "华东6（福州-本地地域）",
+    "RegionEndpoint": "ecs.cn-fuzhou.aliyuncs.com",
+    "RegionId": "cn-fuzhou"
+  },
+  {
+    "LocalName": "华中1（武汉-本地地域）",
+    "RegionEndpoint": "ecs.cn-wuhan-lr.aliyuncs.com",
+    "RegionId": "cn-wuhan-lr"
+  },
+  {
+    "LocalName": "西北2（中卫）",
+    "RegionEndpoint": "ecs.cn-zhongwei.aliyuncs.com",
+    "RegionId": "cn-zhongwei"
+  },
+  {
+    "LocalName": "西南1（成都）",
+    "RegionEndpoint": "ecs.cn-chengdu.aliyuncs.com",
+    "RegionId": "cn-chengdu"
+  },
+  {
+    "LocalName": "中国香港",
+    "RegionEndpoint": "ecs.cn-hongkong.aliyuncs.com",
+    "RegionId": "cn-hongkong"
+  },
+  {
+    "LocalName": "日本（东京）",
+    "RegionEndpoint": "ecs.ap-northeast-1.aliyuncs.com",
+    "RegionId": "ap-northeast-1"
+  },
+  {
+    "LocalName": "韩国（首尔）",
+    "RegionEndpoint": "ecs.ap-northeast-2.aliyuncs.com",
+    "RegionId": "ap-northeast-2"
+  },
+  {
+    "LocalName": "新加坡",
+    "RegionEndpoint": "ecs.ap-southeast-1.aliyuncs.com",
+    "RegionId": "ap-southeast-1"
+  },
+  {
+    "LocalName": "马来西亚（柔佛州）",
+    "RegionEndpoint": "ecs.ap-southeast-8.aliyuncs.com",
+    "RegionId": "ap-southeast-8"
+  },
+  {
+    "LocalName": "马来西亚（吉隆坡）",
+    "RegionEndpoint": "ecs.ap-southeast-3.aliyuncs.com",
+    "RegionId": "ap-southeast-3"
+  },
+  {
+    "LocalName": "菲律宾（马尼拉）",
+    "RegionEndpoint": "ecs.ap-southeast-6.aliyuncs.com",
+    "RegionId": "ap-southeast-6"
+  },
+  {
+    "LocalName": "印度尼西亚（雅加达）",
+    "RegionEndpoint": "ecs.ap-southeast-5.aliyuncs.com",
+    "RegionId": "ap-southeast-5"
+  },
+  {
+    "LocalName": "泰国（曼谷）",
+    "RegionEndpoint": "ecs.ap-southeast-7.aliyuncs.com",
+    "RegionId": "ap-southeast-7"
+  },
+  {
+    "LocalName": "美国（弗吉尼亚）",
+    "RegionEndpoint": "ecs.us-east-1.aliyuncs.com",
+    "RegionId": "us-east-1"
+  },
+  {
+    "LocalName": "美国（硅谷）",
+    "RegionEndpoint": "ecs.us-west-1.aliyuncs.com",
+    "RegionId": "us-west-1"
+  },
+  {
+    "LocalName": "墨西哥",
+    "RegionEndpoint": "ecs.na-south-1.aliyuncs.com",
+    "RegionId": "na-south-1"
+  },
+  {
+    "LocalName": "巴西（圣保罗）",
+    "RegionEndpoint": "ecs.sa-east-1.aliyuncs.com",
+    "RegionId": "sa-east-1"
+  },
+  {
+    "LocalName": "英国（伦敦）",
+    "RegionEndpoint": "ecs.eu-west-1.aliyuncs.com",
+    "RegionId": "eu-west-1"
+  },
+  {
+    "LocalName": "法国（巴黎）",
+    "RegionEndpoint": "ecs.eu-west-2.aliyuncs.com",
+    "RegionId": "eu-west-2"
+  },
+  {
+    "LocalName": "荷兰（阿姆斯特丹）",
+    "RegionEndpoint": "ecs.eu-west-3.aliyuncs.com",
+    "RegionId": "eu-west-3"
+  },
+  {
+    "LocalName": "阿联酋（迪拜）",
+    "RegionEndpoint": "ecs.me-east-1.aliyuncs.com",
+    "RegionId": "me-east-1"
+  },
+  {
+    "LocalName": "德国（法兰克福）",
+    "RegionEndpoint": "ecs.eu-central-1.aliyuncs.com",
+    "RegionId": "eu-central-1"
+  }
+]

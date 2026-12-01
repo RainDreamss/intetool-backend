@@ -1,0 +1,395 @@
+# app/dao/email_forwarder_dao.py
+from app.utils.time_util import to_iso_utc
+from app import db
+from app.models.email_forwarder import MailboxAccount, ForwardRule, ShieldRule, NotificationBot
+from typing import List, Dict, Optional, Tuple
+from datetime import datetime, timezone
+
+# ======================
+# MailboxAccount DAO
+# ======================
+class MailboxAccountDAO:
+    @staticmethod
+    def list_mailboxes(
+        *,
+        email_address: Optional[str] = None,
+        is_active: Optional[bool] = None,
+        page: int = 1,
+        per_page: int = 20
+    ) -> Tuple[List[Dict], int]:
+        query = MailboxAccount.query
+
+        if email_address:
+            query = query.filter(MailboxAccount.email_address.ilike(f"%{email_address}%"))
+        if is_active is not None:
+            query = query.filter(MailboxAccount.is_active == is_active)
+
+        total = query.count()
+        items = query.paginate(page=page, per_page=per_page, error_out=False).items
+        return [MailboxAccountDAO._serialize_mailbox(m) for m in items], total
+
+    @staticmethod
+    def get_mailbox_by_id(mailbox_id: int) -> Optional[Dict]:
+        mailbox = MailboxAccount.query.get(mailbox_id)
+        return MailboxAccountDAO._serialize_mailbox(mailbox) if mailbox else None
+
+    @staticmethod
+    def get_mailbox_by_email(email: str) -> Optional[Dict]:
+        mailbox = MailboxAccount.query.filter_by(email_address=email).first()
+        return MailboxAccountDAO._serialize_mailbox(mailbox) if mailbox else None
+
+    @staticmethod
+    def create_mailbox(data: dict) -> Dict:
+        """
+        创建邮箱账户，仅 add + flush，不 commit。
+        """
+        mailbox = MailboxAccount(**data)
+        db.session.add(mailbox)
+        db.session.flush()  # 获取 id
+        return MailboxAccountDAO._serialize_mailbox(mailbox)
+
+    @staticmethod
+    def update_mailbox(mailbox_id: int, update_data: dict) -> Optional[Dict]:
+        """
+        更新邮箱账户（白名单字段），不 commit。
+        """
+        mailbox = MailboxAccount.query.get(mailbox_id)
+        if not mailbox:
+            return None
+
+        allowed = {'description', 'email_address', 'imap_server', 'imap_username', 'imap_password', 'is_active'}
+        for k, v in update_data.items():
+            if k in allowed:
+                setattr(mailbox, k, v)
+
+        mailbox.updated_at = datetime.now(timezone.utc)
+        db.session.add(mailbox)
+        return MailboxAccountDAO._serialize_mailbox(mailbox)
+
+    @staticmethod
+    def delete_mailbox(mailbox_id: int) -> Optional[Dict]:
+        """
+        硬删除邮箱账户，不 commit。
+        """
+        mailbox = MailboxAccount.query.get(mailbox_id)
+        if not mailbox:
+            return None
+        db.session.delete(mailbox)
+        return MailboxAccountDAO._serialize_mailbox(mailbox)
+
+    # --- 内部方法 ---
+    @staticmethod
+    def _get_mailbox_model_by_id(mailbox_id: int) -> Optional[MailboxAccount]:
+        return MailboxAccount.query.get(mailbox_id)
+
+    @staticmethod
+    def _serialize_mailbox(mailbox: MailboxAccount) -> Optional[Dict]:
+        if not mailbox:
+            return None
+        return {
+            "id": mailbox.id,
+            "email_address": mailbox.email_address,
+            "description": mailbox.description,
+            "imap_server": mailbox.imap_server,
+            "imap_username": mailbox.imap_username,
+            # 注意：不返回密码！
+            "is_active": mailbox.is_active,
+            "last_check_at": to_iso_utc(mailbox.last_check_at),
+            "created_at": to_iso_utc(mailbox.created_at),
+            "updated_at": to_iso_utc(mailbox.updated_at),
+        }
+
+
+# ======================
+# ForwardRule DAO
+# ======================
+class ForwardRuleDAO:
+    @staticmethod
+    def list_rules_by_mailbox(
+        mailbox_id: int,
+        *,
+        is_active: Optional[bool] = None,
+        page: int = 1,
+        per_page: int = 20
+    ) -> Tuple[List[Dict], int]:
+        query = ForwardRule.query.filter_by(mailbox_id=mailbox_id)
+        if is_active is not None:
+            query = query.filter_by(is_active=is_active)
+
+        total = query.count()
+        items = query.order_by(ForwardRule.exec_order).paginate(
+            page=page, per_page=per_page, error_out=False
+        ).items
+        return [ForwardRuleDAO._serialize_rule(r) for r in items], total
+
+    @staticmethod
+    def get_rule_by_id(rule_id: int) -> Optional[Dict]:
+        rule = ForwardRule.query.get(rule_id)
+        return ForwardRuleDAO._serialize_rule(rule) if rule else None
+
+    @staticmethod
+    def _get_next_exec_order(mailbox_id: int) -> int:
+        max_order = db.session.query(db.func.max(ForwardRule.exec_order)) \
+                             .filter_by(mailbox_id=mailbox_id).scalar()
+        return (max_order or 990) + 10
+
+    @staticmethod
+    def create_rule(data: dict) -> Dict:
+        """
+        创建转发规则，自动处理 exec_order，仅 flush，不 commit。
+        """
+        mailbox_id = data['mailbox_id']
+        if data.get('exec_order') is None:
+            data['exec_order'] = ForwardRuleDAO._get_next_exec_order(mailbox_id)
+
+        rule = ForwardRule(**data)
+        db.session.add(rule)
+        db.session.flush()
+        return ForwardRuleDAO._serialize_rule(rule)
+
+    @staticmethod
+    def update_rule(rule_id: int, update_data: dict) -> Optional[Dict]:
+        """
+        更新规则（白名单字段），不 commit。
+        """
+        rule = ForwardRule.query.get(rule_id)
+        if not rule:
+            return None
+
+        allowed = {
+            'rule_name', 'from_contain', 'from_not_contain',
+            'to_contain', 'to_not_contain', 'cc_contain', 'cc_not_contain', "at_mobiles", 
+            'subject_contain', 'subject_not_contain', 'body_contain', 'body_not_contain',
+            'is_break', 'is_active', 'exec_order', 'bot_id', 'enable_translator'
+        }
+        for k, v in update_data.items():
+            if k in allowed:
+                setattr(rule, k, v)
+
+        rule.updated_at = datetime.now(timezone.utc)
+        db.session.add(rule)
+        return ForwardRuleDAO._serialize_rule(rule)
+
+    @staticmethod
+    def delete_rule(rule_id: int) -> Optional[Dict]:
+        rule = ForwardRule.query.get(rule_id)
+        if not rule:
+            return None
+        db.session.delete(rule)
+        return ForwardRuleDAO._serialize_rule(rule)
+
+    # --- 内部方法 ---
+    @staticmethod
+    def _get_rule_model_by_id(rule_id: int) -> Optional[ForwardRule]:
+        return ForwardRule.query.get(rule_id)
+
+    @staticmethod
+    def _get_active_rules_by_mailbox(mailbox_id: int) -> List[ForwardRule]:
+        return ForwardRule.query.filter_by(
+            mailbox_id=mailbox_id, is_active=True
+        ).order_by(ForwardRule.exec_order).all()
+
+    @staticmethod
+    def _serialize_rule(rule: ForwardRule) -> Optional[Dict]:
+        if not rule:
+            return None
+        return {
+            "id": rule.id,
+            "rule_name": rule.rule_name,
+            "mailbox_id": rule.mailbox_id,
+            "exec_order": rule.exec_order,
+            "is_break": rule.is_break,
+            "is_active": rule.is_active,
+            "bot_id": rule.bot_id,
+            "from_contain": rule.from_contain,
+            "from_not_contain": rule.from_not_contain,
+            "to_contain": rule.to_contain,
+            "to_not_contain": rule.to_not_contain,
+            "cc_contain": rule.cc_contain,
+            "cc_not_contain": rule.cc_not_contain,
+            "subject_contain": rule.subject_contain,
+            "subject_not_contain": rule.subject_not_contain,
+            "body_contain": rule.body_contain,
+            "body_not_contain": rule.body_not_contain,
+            "at_mobiles": rule.at_mobiles,
+            "enable_translator": rule.enable_translator,
+            "created_at": to_iso_utc(rule.created_at),
+            "updated_at": to_iso_utc(rule.updated_at),
+        }
+
+
+# ======================
+# ShieldRule DAO
+# ======================
+class ShieldRuleDAO:
+    @staticmethod
+    def list_shield_rules_by_mailbox(
+        mailbox_id: int,
+        *,
+        is_active: Optional[bool] = None,
+        page: int = 1,
+        per_page: int = 20
+    ) -> Tuple[List[Dict], int]:
+        query = ShieldRule.query.filter_by(mailbox_id=mailbox_id).order_by(ShieldRule.created_at.desc())
+        if is_active is not None:
+            query = query.filter_by(is_active=is_active)
+
+        total = query.count()
+        items = query.paginate(page=page, per_page=per_page, error_out=False).items
+        return [ShieldRuleDAO._serialize_shield_rule(r) for r in items], total
+
+    @staticmethod
+    def get_shield_rule_by_id(rule_id: int) -> Optional[Dict]:
+        rule = ShieldRule.query.get(rule_id)
+        return ShieldRuleDAO._serialize_shield_rule(rule) if rule else None
+
+    @staticmethod
+    def create_shield_rule(data: dict) -> Dict:
+        rule = ShieldRule(**data)
+        db.session.add(rule)
+        db.session.flush()
+        return ShieldRuleDAO._serialize_shield_rule(rule)
+
+    @staticmethod
+    def update_shield_rule(rule_id: int, update_data: dict) -> Optional[Dict]:
+        rule = ShieldRule.query.get(rule_id)
+        if not rule:
+            return None
+
+        allowed = {
+            'end_time', 'body_contain', 'subject_contain', 'from_contain',
+            'to_contain', 'to_not_contain', 'cc_contain', 'cc_not_contain',
+            'body_not_contain', 'subject_not_contain', 'from_not_contain',
+            'is_active'
+        }
+        for k, v in update_data.items():
+            if k in allowed:
+                setattr(rule, k, v)
+
+        rule.updated_at = datetime.now(timezone.utc)
+        db.session.add(rule)
+        return ShieldRuleDAO._serialize_shield_rule(rule)
+
+    @staticmethod
+    def delete_shield_rule(rule_id: int) -> Optional[Dict]:
+        rule = ShieldRule.query.get(rule_id)
+        if not rule:
+            return None
+        db.session.delete(rule)
+        return ShieldRuleDAO._serialize_shield_rule(rule)
+    
+    @staticmethod
+    def delete_expired_shield_rules() -> int:
+        """
+        删除所有 end_time <= 当前时间 的屏蔽规则。
+        返回删除的数量。
+        """
+        now = datetime.now(timezone.utc)
+        deleted_count = db.session.query(ShieldRule).filter(
+            ShieldRule.end_time <= now
+        ).delete(synchronize_session=False)
+        return deleted_count
+
+    # --- 内部方法 ---
+    @staticmethod
+    def _get_active_shield_rules_by_mailbox(mailbox_id: int) -> List[ShieldRule]:
+        return ShieldRule.query.filter_by(
+            mailbox_id=mailbox_id, is_active=True
+        ).all()
+
+    @staticmethod
+    def _serialize_shield_rule(rule: ShieldRule) -> Optional[Dict]:
+        if not rule:
+            return None
+        return {
+            "id": rule.id,
+            "mailbox_id": rule.mailbox_id,
+            "end_time": to_iso_utc(rule.end_time),
+            "is_active": rule.is_active,
+            "from_contain": rule.from_contain,
+            "from_not_contain": rule.from_not_contain,
+            "subject_contain": rule.subject_contain,
+            "subject_not_contain": rule.subject_not_contain,
+            "body_contain": rule.body_contain,
+            "body_not_contain": rule.body_not_contain,
+            "created_at": to_iso_utc(rule.created_at),
+            "updated_at": to_iso_utc(rule.updated_at),
+        }
+
+
+# ======================
+# NotificationBot DAO
+# ======================
+class NotificationBotDAO:
+    @staticmethod
+    def list_bots(
+        *,
+        bot_type: Optional[str] = None,
+        name: Optional[str] = None,
+        page: int = 1,
+        per_page: int = 20
+    ) -> Tuple[List[Dict], int]:
+        query = NotificationBot.query
+        if bot_type:
+            query = query.filter_by(bot_type=bot_type)
+        if name:
+            query = query.filter(NotificationBot.name.ilike(f"%{name}%"))
+
+        total = query.count()
+        items = query.paginate(page=page, per_page=per_page, error_out=False).items
+        return [NotificationBotDAO._serialize_bot(b) for b in items], total
+
+    @staticmethod
+    def get_bot_by_id(bot_id: int) -> Optional[Dict]:
+        bot = NotificationBot.query.get(bot_id)
+        return NotificationBotDAO._serialize_bot(bot) if bot else None
+
+    @staticmethod
+    def create_bot(data: dict) -> Dict:
+        bot = NotificationBot(**data)
+        db.session.add(bot)
+        db.session.flush()
+        return NotificationBotDAO._serialize_bot(bot)
+
+    @staticmethod
+    def update_bot(bot_id: int, update_data: dict) -> Optional[Dict]:
+        bot = NotificationBot.query.get(bot_id)
+        if not bot:
+            return None
+
+        allowed = {'name', 'bot_type', 'url', 'secret','max_message_bytes'}
+        for k, v in update_data.items():
+            if k in allowed:
+                setattr(bot, k, v)
+
+        db.session.add(bot)
+        return NotificationBotDAO._serialize_bot(bot)
+
+    @staticmethod
+    def delete_bot(bot_id: int) -> Optional[Dict]:
+        bot = NotificationBot.query.get(bot_id)
+        if not bot:
+            return None
+        db.session.delete(bot)
+        return NotificationBotDAO._serialize_bot(bot)
+
+    # --- 内部方法 ---
+    @staticmethod
+    def _get_bot_model_by_id(bot_id: int) -> Optional[NotificationBot]:
+        return NotificationBot.query.get(bot_id)
+
+    @staticmethod
+    def _serialize_bot(bot: NotificationBot) -> Optional[Dict]:
+        if not bot:
+            return None
+        return {
+            "id": bot.id,
+            "name": bot.name,
+            "bot_type": bot.bot_type,
+            "url": bot.url,
+            # 注意：secret 可能敏感，根据需求决定是否返回
+            # 这里暂不返回 secret，前端如需编辑可单独接口或标记“已设置”
+            "has_secret": bool(bot.secret),
+            "max_message_bytes": bot.max_message_bytes,
+            "created_at": to_iso_utc(bot.created_at),
+        }

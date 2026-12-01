@@ -1,0 +1,53 @@
+"""CID 接口签名契约哨兵（2026-11-29 CID 破坏性变更后新增）。
+
+背景：CloudInstanceHandler 统一多云接口时无兼容层地改了参数名
+（instance_list / instance_id_list → instance_ids；time_dict → time_range；
+get_eip_bandwidth_rank 的 statistics_approach str → Optional[List[str]]），
+未同步到后端导致带宽/IP 查询链路大面积 TypeError。
+
+本测试不调用真实云 API，仅用 inspect.signature().bind() 静态校验
+「后端各调用点的实参形态」能合法绑定当前 CID 签名——CID 再改签名时，
+这里先红，而不是等运行期 500。维护约定：service 层改动 CID 调用 kwargs 时同步更新本文件。
+"""
+import inspect
+
+from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
+from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
+from cloudinstancehandler.volcengine.VPC import BandwidthPackage as VolcBWP
+
+
+def _bind(func, **kwargs):
+    # 绑定未实例化的方法：self 用 None 占位；kwargs 非法时抛 TypeError
+    inspect.signature(func).bind(None, **kwargs)
+
+
+def test_aliyun_fetch_instance_info_kwargs():
+    # cloud_monitor_service：CBWP 列表（不传 ids）与排行（传 ids）
+    _bind(AliyunCBWP.fetch_instance_info, region_id="cn-hangzhou", auto_accumulate=False)
+    _bind(AliyunCBWP.fetch_instance_info, region_id="cn-hangzhou", instance_ids=["cbwp-x"], auto_accumulate=True)
+    # cloud_monitor_service：BWP 内 EIP 详情
+    _bind(AliyunEIP.fetch_instance_info, region_id="cn-hangzhou", instance_ids=["eip-x"], auto_accumulate=True)
+    # cloud_tool_service._fetch_ip_info_async：ipv4 / ipv6 两分支
+    _bind(AliyunEIP.fetch_instance_info, region_id="cn-hangzhou", instance_ids=None, ip_address_list=["192.0.2.1"], auto_accumulate=True)
+    _bind(AliyunIPv6.fetch_instance_info, region_id="cn-hangzhou", instance_ids=None, ipv6_addresses=["2001:db8::1"], auto_accumulate=True)
+
+
+def test_aliyun_eip_bandwidth_rank_kwargs():
+    _bind(AliyunEIP.get_eip_bandwidth_rank, time_range={}, direction="out",
+          statistics_approach=["max"], display_size=100)
+
+
+def test_huawei_kwargs():
+    # GBWP：列表（不传 ids）与排行（传 ids）；GEIP 的 bandwidth_id_list 未改名
+    _bind(HuaweiGBWP.fetch_instance_info, auto_accumulate=False)
+    _bind(HuaweiGBWP.fetch_instance_info, instance_ids=["gbwp-x"])
+    _bind(HuaweiGEIP.fetch_instance_info, bandwidth_id_list=["gbwp-x"], auto_accumulate=True)
+    _bind(HuaweiGEIP.get_eip_bandwidth_rank, time_range={}, direction="out",
+          statistics_approach=["max"], display_size=100)
+
+
+def test_volcengine_kwargs():
+    _bind(VolcBWP.fetch_instance_info, region_id="cn-shanghai", auto_accumulate=False)
+    _bind(VolcBWP.fetch_instance_info, region_id="cn-shanghai", instance_ids=["bwp-x"], auto_accumulate=True)
+    _bind(VolcBWP.get_eip_bandwidth_rank, time_range={}, direction="out",
+          statistics_approach=["max"], display_size=100)

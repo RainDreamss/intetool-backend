@@ -1,0 +1,318 @@
+# 🖧 远程主机与 /etc/hosts 管理 API 文档
+
+> 对应模块 `app/routes/remote_host.py` / `app/services/remote_host_service.py`。
+> **Base URL**: `http://<host>:5000/api/remotehosts`
+> **认证方式**: 查询元数据公开；写操作与 hosts 操作需携带 `Authorization: Bearer <token>`（详见 [auth_api.md](./auth_api.md)）
+
+功能分两部分：
+1. **主机凭证管理**（CRUD）：登记远程主机的 SSH 连接信息（host/username/password）
+2. **远程 `/etc/hosts` 操作**：通过 `host_id` 引用已登记的凭证，SSH 到目标机对 `/etc/hosts` 做读取/搜索/批量增删
+
+> 🔒 **安全约定**: SSH `password` 仅写入不回显；所有 hosts 操作均写审计日志（操作人、目标主机、变更明细）。
+
+---
+
+## 0. 通用约定
+
+### 0.1 主机凭证对象（RemoteHostResponse）
+
+```json
+{
+  "id": 3,
+  "host": "192.0.2.161",
+  "username": "root",
+  "remark": "DNS 主节点",
+  "created_at": "2026-09-01T10:00:00",
+  "updated_at": "2026-09-20T15:30:00"
+}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | int | 主机记录 ID（hosts 操作接口的 `host_id` 即此值） |
+| `host` | string | IPv4 地址或域名 |
+| `username` | string | SSH 用户名 |
+| `remark` | string \| null | 备注 |
+| `created_at` / `updated_at` | string \| null | ISO 8601 时间 |
+
+### 0.2 字段校验规则（创建/更新）
+
+| 字段 | 规则 |
+|------|------|
+| `host` | 合法 IPv4 或域名（`^[a-zA-Z0-9]...` 域名正则），≤ 255 字符；`host + username` 组合唯一 |
+| `username` | 字母开头，仅字母/数字/`.`/`_`/`-`，≤ 64 字符 |
+| `password` | 1–256 字符（仅写入，任何响应不返回） |
+| `remark` | ≤ 256 字符，可选 |
+
+### 0.3 hosts 记录与分页结构
+
+hosts 操作接口（5–9）的响应 `data` 统一为：
+
+```json
+{
+  "records": [ { "ip": "10.0.0.5", "hostname": "db01.example.com" } ],
+  "pagination": { "page": 1, "page_size": 100, "total_lines": 1234, "total_pages": 13 }
+}
+```
+
+- `records[]`: 每行为一条记录，`hostname` 只取该行**第一个主机名**（忽略别名）
+- `pagination.page_size`: 默认 100，上限 **500**（超出自动截断）；`page` 最小 1（非法值静默取默认）
+
+### 0.4 raw_data 输入格式（bulk-add / bulk-delete）
+
+类 `/etc/hosts` 文件内容的多行文本，每行 `IP 主机名 [别名...]`：
+
+```text
+192.168.1.10 web01 api
+10.0.0.5 db
+# 注释行与空行自动忽略
+```
+
+- 一行含多个主机名时，**每个主机名各生成一条记录**（上例 `web01`、`api` 两条）
+- 传 `base_domain`（如 `"example.com"`）时，未包含该域名的主机名自动拼接为 FQDN（`web01` → `web01.example.com`）
+- 解析不到有效记录 → 400 `Invalid_Input`
+
+---
+
+## 一、主机凭证 CRUD
+
+### 1. 分页查询主机凭证列表
+
+- **URL**: ``（完整路径 `/api/remotehosts`）
+- **Method**: `GET`
+- **权限**: 🔓 公开
+
+**Query 参数**:
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|------|------|:----:|------|------|
+| `page` | int | ❌ | 1 | 页码（非法值静默回退默认） |
+| `per_page` | int | ❌ | 20 | 每页数量，上限 100 |
+| `host` | string | ❌ | — | 按主机地址过滤 |
+| `username` | string | ❌ | — | 按 SSH 用户名过滤 |
+| `remark` | string | ❌ | — | 按备注过滤 |
+
+**Response**:
+
+```json
+{
+  "code": "success",
+  "message": "Success",
+  "data": {
+    "items": [ {主机凭证对象}, ... ],
+    "pagination": { "page": 1, "per_page": 20, "total": 8, "total_pages": 1 }
+  },
+  "trace_id": "..."
+}
+```
+
+### 2. 查询单个主机凭证
+
+- **URL**: `/<host_id>`
+- **Method**: `GET`
+- **权限**: 🔓 公开
+- **Response**: `data` 为主机凭证对象；不存在 → 404 `Resource_Not_Found`
+
+### 3. 创建主机凭证
+
+- **URL**: ``（完整路径 `/api/remotehosts`）
+- **Method**: `POST`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**:
+  ```json
+  { "host": "192.0.2.161", "username": "root", "password": "SshPass123", "remark": "DNS 主节点" }
+  ```
+- **Response**: HTTP **201**，`data` 为主机凭证对象（不含密码）
+- **错误**: `host + username` 已存在 → 409 `Conflict`
+
+### 4. 更新主机凭证
+
+- **URL**: `/<host_id>`
+- **Method**: `PUT`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**（均可选，只传需修改字段）:
+  ```json
+  { "password": "NewSshPass456", "remark": "DNS 主节点（已换密）" }
+  ```
+- **说明**: 未提供任何有效字段时直接返回当前对象（不算错误）；改动导致 `host + username` 重复 → 409
+- **Response**: `data` 为更新后的主机凭证对象
+
+### 5. 删除主机凭证
+
+- **URL**: `/<host_id>`
+- **Method**: `DELETE`
+- **权限**: 🔑 `oper` / `admin`
+- **说明**: ⚠️ 硬删除，删除后其 `host_id` 无法再用于 hosts 操作
+- **Response**: `data` 为被删除的主机凭证对象；不存在 → 404
+
+---
+
+## 二、远程 /etc/hosts 操作
+
+以下接口均通过 JSON Body 传 `host_id`（引用第一部分登记的主机凭证），服务端 SSH（连接超时 10s）到目标机执行。
+
+### 6. 分页读取 /etc/hosts
+
+- **URL**: `/read`
+- **Method**: `POST`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**:
+  ```json
+  { "host_id": 3, "page": 1, "page_size": 100 }
+  ```
+- **说明**: 过滤注释行与空行后按行分页（`page_size` 默认 100，上限 500）
+- **Response**: `data` 结构见 0.3；`total_lines` 为有效行总数
+
+### 7. 批量添加 hosts 记录
+
+- **URL**: `/bulk-add`
+- **Method**: `POST`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**:
+  ```json
+  { "host_id": 3, "raw_data": "192.168.1.10 web01 api\n10.0.0.5 db", "base_domain": "example.com" }
+  ```
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `host_id` | int | ✅ | 目标主机凭证 ID，缺失 → 400 `Missing_Params` |
+| `raw_data` | string | ✅ | 多行文本，格式见 0.4 |
+| `base_domain` | string | ❌ | 自动拼接到主机名（已含该域名的不重复拼接） |
+
+- **执行模型**: 逐条处理，**部分成功** —— 每条记录独立返回状态，HTTP 层始终 200
+- **Response**:
+  ```json
+  {
+    "code": "success",
+    "message": "Bulk add completed",
+    "data": {
+      "results": [
+        { "ip": "192.168.1.10", "hostname": "web01.example.com", "status": "success", "reason": "" },
+        { "ip": "192.168.1.10", "hostname": "api.example.com", "status": "skipped", "reason": "记录已存在" },
+        { "ip": "999.0.0.5", "hostname": "db.example.com", "status": "failed", "reason": "IP 格式无效" }
+      ]
+    },
+    "trace_id": "..."
+  }
+  ```
+
+| `status` | 含义 |
+|----------|------|
+| `success` | 追加写入成功（`echo 'ip hostname' >> /etc/hosts`） |
+| `skipped` | 完全相同的 `IP + 主机名` 行已存在，跳过 |
+| `failed` | IP 格式无效 / 写入失败（`reason` 带具体原因） |
+
+### 8. 批量删除 hosts 记录
+
+- **URL**: `/bulk-delete`
+- **Method**: `POST`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**: 同 bulk-add（`host_id` + `raw_data` + 可选 `base_domain`）
+- **执行模型**: 逐条以 `IP + 主机名` 整行精确匹配后 `sed -i` 删除；部分成功模型同上
+- **Response**: `message` 为 `Bulk delete completed`，`data.results` 结构同上：
+  - `skipped`: `记录不存在`
+  - `failed`: IP 格式无效 / 删除失败
+- **特殊错误**: 本接口 SSH 认证失败或连接失败 → **400 `SSH_Error`**（message 含具体原因）
+
+### 9. 单条件搜索 hosts 记录
+
+- **URL**: `/search`
+- **Method**: `POST`
+- **权限**: 🔑 所有已登录角色
+- **Body**:
+  ```json
+  { "host_id": 3, "ip": "192.168.1.", "hostname": "web01", "base_domain": "example.com", "fuzzy": true, "page": 1, "page_size": 100 }
+  ```
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `host_id` | int | ✅ | 缺失 → 400 `Missing_Params` |
+| `ip` | string | 二选一 | 与 `hostname` 至少提供一个，否则 400 `Missing_Query` |
+| `hostname` | string | 二选一 | 主机名；提供 `base_domain` 时按 `hostname.base_domain` 匹配 |
+| `base_domain` | string | ❌ | 拼接基础域名 |
+| `fuzzy` | bool | ❌ | 默认 false。见下方匹配规则 |
+| `page` / `page_size` | int | ❌ | 默认 1 / 100（上限 500） |
+
+**匹配规则**（服务端拉取全部有效行后内存过滤，IP 与 hostname 条件为 **AND** 关系）:
+
+| 条件 | `fuzzy=false` | `fuzzy=true` |
+|------|---------------|--------------|
+| `ip` | 行 IP 字段完全相等 | 行 IP 以 `ip` 为前缀 |
+| `hostname` | 行内**任一**主机名/别名字段与目标完全相等 | 行内任一主机名/别名字段**包含**目标子串 |
+
+- **Response**: `data` 结构见 0.3（`total_lines` 为命中行数）
+
+### 10. 批量搜索 hosts 记录
+
+- **URL**: `/batch-search`
+- **Method**: `POST`
+- **权限**: 🔑 `oper` / `admin`
+- **Body**:
+  ```json
+  { "host_id": 3, "ip_list": ["192.168.1.10", "10.0.0.5"], "hostname_list": ["web01", "db"], "base_domain": "example.com", "fuzzy": false, "page": 1, "page_size": 100 }
+  ```
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `host_id` | int | ✅ | 缺失 → 400 `Missing_Params` |
+| `ip_list` | list[str] | 二选一 | 与 `hostname_list` 至少提供一个，否则 400 `Validation_Error` |
+| `hostname_list` | list[str] | 二选一 | 同上；`base_domain` 对列表内每个主机名生效 |
+| `base_domain` / `fuzzy` / `page` / `page_size` | — | ❌ | 语义同接口 9 |
+
+- **匹配规则**: 行命中 `ip_list` 中**任一** IP，且命中 `hostname_list` 中**任一**主机名（AND 关系；单侧未提供时该侧视为全命中）；精确/模糊语义同接口 9
+- **Response**: `data` 结构见 0.3，合并所有命中结果统一分页
+
+---
+
+## 3. 示例
+
+```bash
+# 读取某主机 /etc/hosts 第一页
+curl -X POST http://<host>:5000/api/remotehosts/read \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{"host_id": 3, "page": 1, "page_size": 200}'
+
+# 批量添加（自动拼接域名）
+curl -X POST http://<host>:5000/api/remotehosts/bulk-add \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{"host_id": 3, "raw_data": "192.168.1.10 web01 api", "base_domain": "example.com"}'
+
+# 批量搜索
+curl -X POST http://<host>:5000/api/remotehosts/batch-search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{"host_id": 3, "hostname_list": ["web01","db"], "base_domain": "example.com"}'
+```
+
+---
+
+## 4. 错误响应
+
+| 场景 | HTTP | `code` | 适用接口 |
+|------|------|--------|----------|
+| Body 缺少 `host_id`（或 `raw_data`） | 400 | `Missing_Params` | 6–10 |
+| search 未提供 ip/hostname 条件 | 400 | `Missing_Query` | 9 |
+| batch-search 两个列表均未提供 | 400 | `Validation_Error` | 10 |
+| raw_data 解析失败 / 无有效记录 | 400 | `Invalid_Input` | 7、8 |
+| SSH 认证失败（存储的凭证过期） | 400 | `SSH_Auth_Failed`（接口 8 为 `SSH_Error`） | 6–10 |
+| 参数校验失败（host 格式等） | 400 | `Validation_Error` | 3、4 |
+| 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` | 写操作 |
+| 角色权限不足 | 403 | `Insufficient_Permissions` | 写操作 |
+| `host_id` 对应凭证不存在 | 404 | `Resource_Not_Found` | 2、4–10 |
+| `host + username` 重复 | 409 | `Conflict` | 3、4 |
+| SSH 连接失败 / 超时（接口 8 除外） | 503 | `Service_Unavailable` | 6、7、9、10 |
+
+---
+
+## 5. 备注（实现约定）
+
+1. **SSH 执行方式**: 读取用 `grep`/`sed` 过滤分页；添加用 `echo >> /etc/hosts`（参数经 `shlex.quote` 转义）；
+   删除用 `sed -i -E` 按转义后的正则整行删除。目标机需为 Linux 且 SSH 用户有 `/etc/hosts` 写权限。
+2. **搜索为拉全量后内存过滤**: 超大 hosts 文件（数万行）时 9/10 接口耗时随文件行数增长。
+3. **部分成功模型**: bulk-add / bulk-delete 单条失败不回滚已成功条目，前端应按 `results[].status` 逐条展示。
+4. **审计**: 增删操作会记录成功变更的完整记录明细（ip/hostname 列表）；读与搜索记录查询条件。
+5. **已知小问题**: 路由层读取操作人用户名的属性（`request.current_user_name`）当前未被鉴权装饰器注入，
+   审计日志中 `operator_username` 可能为空（`operator_id` 正常），待修复。
+6. 创建接口要求 `Authorization` 合法，否则在参数校验前即返回 401；凭证密码明文入库，请控制库表访问权限。

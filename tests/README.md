@@ -1,0 +1,35 @@
+# 测试体系说明
+
+结构参照 `../../CloudInstanceHandler/tests`（三层策略），按 Flask 应用形态适配。
+
+## 三层策略（投入产出比递减，按序推进）
+
+| 层 | 位置 | 内容 | 依赖 |
+|---|---|---|---|
+| 1. 纯逻辑层 | `tests/unit/`（规划） | utils 纯函数：hosts_parser / ping_util / dns_util / funcs / crypto / transaction，无需 Flask 上下文 | 零 mock、零网络 |
+| 2. 接口层 | `tests/test_*.py` | `create_app` + `test_client` 冒烟：启动流程、蓝图注册、响应外壳、鉴权、各模块接口 | SQLite 临时库（conftest 自动隔离） |
+| 3. 集成层 | `tests/integration/`（规划） | 真实云 API / 外部环境调用，`@pytest.mark.integration` 标记 | 真实凭证（环境变量注入），缺失自动 skip |
+
+## 隔离约定（重要）
+
+- **严禁连接生产**：本仓库为生产副本，测试中不得出现生产 MySQL、OP 老库（172.30.x.x）、Consul、真实云 AK/SK。
+- `conftest.py` 在 `create_app` 前用 monkeypatch 替换 `config.Config` 的 `SQLALCHEMY_BINDS` 与 `LOG_DIR` / `DATA_DIR` / `DOWNLOAD_DIR` 为 pytest 临时路径：每个测试独立 SQLite 临时库，不触碰 `database/`、`log/`、`download/` 真实目录。
+- 测试用户经 `make_user` / `admin_headers` / `user_headers` fixture 显式创建，不依赖 `create_app` 引导的随机 admin 密码。
+- `create_app` 在存在 `en_name='main'` 阿里云账号时会真实调用云 API；临时库为空，不会触发（新增测试数据时注意勿造出该账号）。
+
+## 运行
+
+```bash
+# 使用工作区共享 venv（系统 python3 无依赖）
+cd intetool-backend
+~/workspace/.venv/bin/python -m pytest                        # 全部（集成层无凭证自动 skip）
+~/workspace/.venv/bin/python -m pytest -m "not integration"   # 仅纯逻辑 + 接口层
+```
+
+## 当前覆盖
+
+- `test_app_factory.py`：预期路由/蓝图注册、已删模块（`main`/`log_viewer`）不复活哨兵、admin 引导、`/health`
+- `test_response_envelope.py`：统一响应外壳字段、`X-Trace-ID` 透传、404 错误码
+- `test_auth.py`：登录成功/失败/非 JSON 请求(415)/空 JSON body(400)、`/api/me` 鉴权（缺失/无效 Token）、敏感字段不回显、`@require_role` 角色拦截与 admin 放行（201）
+
+待补计划见 TODO.md（本地文件，不入仓库）。
