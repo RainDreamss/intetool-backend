@@ -194,10 +194,10 @@ def search_hosts_by_node():
 def ping_hosts():
     """
     批量 ping 拨测（仅支持 IPv4，暂不支持 IPv6；单 IP 探测传长度为 1 的列表即可）
-    Request JSON: { "ips": ["42.81.38.130", "8.8.8.8"], "count": 3 }
+    Request JSON: { "ips": ["203.0.113.10", "8.8.8.8"], "count": 3 }
     Response data: 结果数组，与输入 ips 顺序一致（去重后），每项:
         {
-            "ip": "42.81.38.130",
+            "ip": "203.0.113.10",
             "reachable": true,
             "packets_sent": 3,
             "packets_received": 3,
@@ -239,7 +239,7 @@ def check_hosts_dns():
                 "host": "www",
                 "domain": "www.example.com",
                 "resolved": true,
-                "addresses": ["112.124.227.84"],
+                "addresses": ["203.0.113.24"],
                 "error": null
             },
             ...
