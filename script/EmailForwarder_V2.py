@@ -654,7 +654,9 @@ if __name__ == '__main__':
     Send_Error_Webhook = os.getenv('DINGTALK_WEBHOOK_ERROR', '')
     Send_Error_Secret = os.getenv('DINGTALK_SECRET_ERROR', '')
 
-    data = load_tables(Send_Error_Webhook,Send_Error_Webhook)
+    # 修复（2026-12-03）：第二参原误传 Send_Error_Webhook，导致库读取失败时的
+    # 钉钉告警签名错误、告警发不出去；应为 Send_Error_Secret
+    data = load_tables(Send_Error_Webhook,Send_Error_Secret)
     mailboxes = data["mailbox_accounts"]
     forward_rules = data["forward_rules"]
     shield_rules = data["shield_rules"]
