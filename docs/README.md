@@ -22,7 +22,7 @@
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
 | [op_system_api.md](./op_system_api.md) | `op_system.py` | `/api/op-system` | 旧 OP 资产系统主机查询、ping/DNS 拨测 |
 | [op_system_tag_design.md](./op_system_tag_design.md) | 设计文档 | — | OP 资产标签系统设计（字典 + 按 key JSON，Fseries 关联） 🚧 待实施 |
-| [system_api.md](./system_api.md) | `consul.py` | `/` | 系统接口：健康检查、Consul 配置热加载 |
+| [system_api.md](./system_api.md) | `health.py` | `/` | 系统接口：健康检查 |
 
 ### 架构与开发文档（非接口）
 
@@ -135,7 +135,6 @@
 | Method | URL | 鉴权 | 说明 |
 |--------|-----|------|------|
 | GET | `/health` | 🔓 | 健康检查 |
-| GET | `/consul/reloadconf` | 🔑（admin） | 从 Consul 热加载调试日志开关 |
 
 > cloud-monitor 两接口自 2026-11-28 起强制鉴权（🔑 全角色；原 🔓 公开，⚠️ 破坏性变更，前端需携带 Token）。
 > 历史路径 `/api/bwp/v2`、`/api/bwp/packages` 已于 2026-11-21 更名为上述路径（⚠️ 破坏性变更，字段结构不变，前端仅需改 URL）。

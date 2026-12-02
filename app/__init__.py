@@ -1,14 +1,11 @@
 # app/__init__.py
 import os
 import logging,uuid,time
-# 注意：不能绑定为 `config` 这个名字 —— 本包存在 app/config/ 子包，
+# 注意：不要在 app 包顶层绑定 `config` 这个名字 —— 本包存在 app/config/ 子包，
 # 一旦 app.config.permissions 等被导入（如 auth_service），Python 会把 app 包的
-# `config` 属性重绑为该子包模块，覆盖此处的字典绑定，导致同进程内第二次
-# create_app() 报 TypeError: 'module' object is not subscriptable（生产单进程
-# 只调一次故未暴露，pytest 多测试用例连续建 app 时必现）。
-from config import config as CONFIG_MAP
+# `config` 属性重绑为该子包模块（曾导致同进程第二次 create_app 崩溃）。
+from config import build_flask_config
 from flask import Flask,request,g
-from flask_caching import Cache
 from flask_sqlalchemy import SQLAlchemy
 
 from app.utils.logger import _setup_logging
@@ -24,9 +21,12 @@ from pathlib import Path
 
 db = SQLAlchemy()
 
-def create_app(config_name="default"):
+def create_app(config_name=None):
     app = Flask(__name__)
-    app.config.from_object(CONFIG_MAP[config_name])
+    # 配置唯一入口：settings.py 声明配置项（env > .env > 默认值），
+    # config.build_flask_config 解析密钥（缺失时自动生成并持久化，
+    # 外部 MySQL 形态缺 DATA_ENCRYPTION_KEY 则拒绝启动）并产出本 dict
+    app.config.from_mapping(build_flask_config(config_name))
 
     # 初始化阿里云地域数据（在 app 创建后立即初始化）
     app.config['Aliyun_Regions'] = []

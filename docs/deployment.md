@@ -1,87 +1,31 @@
 # 部署与运维
 
-> 本文记录原生产部署方式（**systemd + nginx**），作为自行部署的参考；容器化未落地（`docker-compose.yaml` 为空文件）。快速开始见 [`../README.md`](../README.md)。
+> 配置项清单与说明见 [`.env.example`](../.env.example)（唯一声明处 `settings.py`，取值优先级 进程 env > `.env` > 代码默认值）。快速开始见 [`../README.md`](../README.md)；前端部署见 [前端 deployment.md](https://github.com/RainReam233/intetool-front/blob/main/docs/deployment.md)。
 
 ---
 
-## 一、部署形态
+## 一、部署形态与共识
 
-```
-浏览器 ──> nginx (:80, 前端静态 + 反向代理)
-              │
-              └──> InteTool Flask 后端 (:5000, systemd 服务 intetool.service)
-                        ├── MySQL / SQLite（业务库 InteTool；曾规划 EmailForwarder 库）
-                        ├── OP 资产系统 MySQL（op_system 模块直连只读查询）
-                        ├── Consul（配置热加载）
-                        └── 多云厂商 API（经 cloudinstancehandler，AK/SK 来自 cloud_account 表）
-```
+本文覆盖三种部署形态，三者的配置来自同一套 `.env` 机制：
 
-- 部署主机：内网 `<原生产内网IP>`；后端 5000 端口，前端 80 端口，统一由 nginx 代理。
-- 生产日志目录 `/var/log/InteTool`，下载目录 `/data/InteTool/download`。
-- systemd 单元文件在 `script/intetool.service`。
+| 形态 | 用途 | 状态 | 章节 |
+|---|---|---|---|
+| 本机测试部署 | WSL 上 systemd 托管 gunicorn（生产同构入口），联调与回归 | 已在用 | 第二节 |
+| 单机部署 | 一台机器 nginx + gunicorn + MySQL，不依赖 docker | 前生产形态作参考，个人生产线未实施 | 第三、四节 |
+| 容器部署 | CI 构建镜像推阿里云 ACR，部署端 compose 起服务 | 规划中（`docker-compose.yaml` 为空文件） | 第五节 |
 
----
+配置入口（三形态通用）：
 
-## 二、启动模式
-
-* **`defaults` / `development`**：使用 sqlite3 数据库，并自动创建数据库和表到项目根目录 `database/`，不需要手动操作。本地测试入口 `run.py`：
-
-  ```bash
-  # 依赖安装在工作区共享 venv（~/workspace/.venv），系统 python3 无依赖
-  ~/workspace/.venv/bin/python run.py
-  ```
-
-* **`production`**：需要手动创建数据库和表，并在环境变量中设置以下键值，长期使用时写入 `~/.bashrc`：
-
-  ```bash
-  export MYSQL_HOST=your_host
-  export MYSQL_PORT=3306
-  export MYSQL_USER=your_user
-  export MYSQL_PASSWORD=your_password
-  ```
-
-  切换逻辑：`config.py::build_db_uri` 以 `MYSQL_PASSWORD` 是否设置为准（设置即 MySQL，否则 SQLite）；`FLASK_CONFIG` 环境变量选择 `development` / `production`。
-
-* 虽然程序会自动判断创建依赖目录，但仍然建议手动创建和授权，注意授权对象为实际 flask 项目启动用户：
-
-  ```bash
-  mkdir /var/log/InteTool
-  mkdir /data/InteTool/download
-  chown -R www-data:www-data /var/log/InteTool
-  chown -R www-data:www-data /data/InteTool
-  ```
+- 配置项统一在 `settings.py` 声明（pydantic-settings），取值优先级 **进程环境变量 > `.env` 文件 > 代码默认值**
+- systemd 形态经 unit 的 `EnvironmentFile=` 注入 `.env`；容器形态经 compose 的 `environment` / `env_file`；手跑经 `set -a; source .env`
+- `APP_PROFILE` 选择形态：`test`（本机测试，DEBUG 开）/ `standalone`（单机）/ `container`（容器）；旧值 `FLASK_CONFIG=development|production` 仍可识别（过渡兼容）
+- 密钥（`SECRET_KEY` / `DATA_ENCRYPTION_KEY`）**没有代码默认值**：SQLite 形态下缺失时自动生成并持久化到 `database/.secret_keys`（备份/迁移 `database/` 目录时必须一并带走）；`DB_BACKEND=mysql` 下缺 `DATA_ENCRYPTION_KEY` 会拒绝启动——它加密库内数据，必须与密文同生命周期，显式注入是唯一安全方式
 
 ---
 
-## 三、数据库初始化（production 模式）
+## 二、本机测试部署（systemd）
 
-`mysql -uxxx -pxxx`：
-
-```sql
-CREATE DATABASE InteTool CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE DATABASE EmailForwarder CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-GRANT ALL PRIVILEGES ON InteTool.* TO 'admin'@'%';
-GRANT ALL PRIVILEGES ON EmailForwarder.* TO 'admin'@'%';
-FLUSH PRIVILEGES;
-```
-
-> `EmailForwarder` 库为早期规划，当前 `config.py` 中该 bind 已注释、模型统一落 `InteTool` 库，仅生产库存量保留。
-
----
-
-## 四、生产注意事项
-
-1. 生产 `SECRET_KEY` 与数据库口令通过环境变量注入，代码库中出现的默认值仅用于本地开发，部署时必须覆盖。
-2. 首次启动会自动创建 `admin` 用户并在控制台打印 12 位随机临时密码，**需立即登录修改**。
-3. 多云调用依赖自研包 `cloudinstancehandler`（安装方式见 [`architecture.md`](architecture.md#41-cloudinstancehandler多云-sdk-集成包自研)），生产机需单独安装。
-4. 依赖清单尚未固化为 `requirements.txt`。本地共享 venv 观察到的可用版本组合（2026-11，仅供搭建参考，生产以服务器现状为准）：
-   Flask 3.1.2 / Flask-SQLAlchemy 3.1.1 / Flask-Caching 2.3.1 / pydantic 2.12.4 / PyJWT 2.10.1 / PyMySQL 1.1.2 / paramiko 4.0.0 / python-consul 1.1.0 / cryptography 44.0.3 / email-validator 2.3.0，另加 `crazy-cloud-instance-handler`（各云厂商 SDK 按需安装）。
-
----
-
-## 五、本机测试服务（systemd，2026-11-25 gunicorn 化）
-
-本机（WSL Ubuntu）已安装 `script/intetool.service`（gunicorn 生产同构入口：`--workers 1 --threads 8 --timeout 120 run:app`，`User=crazy`、共享 venv）：
+unit 文件为 `script/intetool.service`，gunicorn 生产同构入口（`--workers 1 --threads 8 --timeout 120 run:app`）。改 unit 的流程：改 `script/intetool.service` → `sudo cp` 到 `/etc/systemd/system/` → `sudo systemctl daemon-reload` → `sudo systemctl restart intetool`。
 
 ```bash
 sudo systemctl start intetool      # 测试时启动（Wants=mysql.service 连带拉起 mysql 测试库）
@@ -89,9 +33,78 @@ curl http://127.0.0.1:5000/health  # 验证（返回统一响应外壳即正常�
 sudo systemctl stop intetool       # 测试完停止（PartOf 耦合连带停 mysql）
 ```
 
-- **未 enable，不随开机自启**（约定：仅测试时手动 start）。
-- **mysql 同起同停**：起靠 unit 的 `Wants/After=mysql.service`；停靠 mysql 侧 drop-in `PartOf=intetool.service`（`script/mysql-intetool-coupling.conf`，安装到 `/etc/systemd/system/mysql.service.d/`，安装命令见该文件头）。前提：mysql 为本服务专用测试库，若另有独立用途请移除 drop-in。
-- gunicorn **无热重载**：日常开发用 `python run.py` / flask --reload；本服务用于联调与生产同构验证。`--timeout 120` 防带宽查询超默认 30s 被杀 worker。
-- 监听 `0.0.0.0:5000`，局域网可访问；gunicorn 不暴露 werkzeug 调试器（比 flask --debug 暴露面小）。
-- 后端当前仍走 SQLite（未注入 MYSQL_*）；mysql 被拉起但空转，介意内存可在切库前注释 Wants（见 TODO）。
-- 2026-11-25 验证通过：起服连带 mysql active、/health 与地域接口正常；停服连带 mysql inactive。
+- **未 enable，不随开机自启**（约定：仅测试时手动 start）
+- 监听地址来自统一配置：unit 内 `--bind "${SERVER_HOST}:${SERVER_PORT}"`，`Environment=` 提供默认值 `0.0.0.0:5000`，`.env` 中的值优先。局域网可访问；gunicorn 不暴露 werkzeug 调试器
+- **mysql 同起同停**：起靠 unit 的 `Wants/After=mysql.service`；停靠 mysql 侧 drop-in `PartOf=intetool.service`（`script/mysql-intetool-coupling.conf`，安装命令见该文件头）。前提：mysql 为本服务专用测试库，若另有独立用途请移除 drop-in
+- gunicorn **无热重载**：日常开发用 `python run.py`；本服务用于联调与生产同构验证。`--timeout 120` 防带宽查询超默认 30s 被杀 worker
+- 数据库当前为 `DB_BACKEND=sqlite`；MySQL 账密已记录在 `.env`，建库授权后改开关即可切换（见第三节）
+
+---
+
+## 三、配置与数据库
+
+### 启动入口
+
+| 入口 | 场景 | 说明 |
+|---|---|---|
+| `python run.py` | 开发 | werkzeug 内置服务器；host / port / debug 全部读统一配置（`SERVER_HOST` / `SERVER_PORT` / `APP_PROFILE`）；自动建 SQLite 库表并初始化 admin（临时密码打印到控制台） |
+| gunicorn（systemd） | 测试 / 单机 | 见第二节，打 `run:app` 模块级 app |
+| gunicorn（容器） | 容器 | 见第五节 |
+
+### 数据库切换（DB_BACKEND 显式开关）
+
+- `sqlite`（默认）：库文件在 `DATA_DIR/InteTool.db`（默认 `<项目根>/database/`），零配置，自动建库建表
+- `mysql`：先建库并授权，再在 `.env` 设 `DB_BACKEND=mysql` 重启。库名拼为 `{MYSQL_DATABASE_PREFIX}_InteTool`（Linux 下大小写敏感）；`MYSQL_USER` / `MYSQL_PASSWORD` 缺失时启动即失败，不再静默回退 SQLite
+
+  ```sql
+  CREATE DATABASE intetool_InteTool CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  GRANT ALL PRIVILEGES ON intetool_InteTool.* TO '<账号>'@'%';
+  FLUSH PRIVILEGES;
+  ```
+
+  > `EmailForwarder` 独立库为早期规划，bind 已移除，模型统一落 `InteTool` 库。
+
+### 目录
+
+`LOG_DIR` / `DATA_DIR` / `DOWNLOAD_DIR` 默认为项目根下 `log/`、`database/`、`download/`（启动时自动创建）；单机/容器部署经 `.env` 覆盖为绝对路径。旧生产路径 `/var/log/InteTool`、`/data/InteTool/download` 不再是代码默认值，需要时写进 `.env` 即可，注意授权给实际运行用户。
+
+---
+
+## 四、单机部署（nginx + gunicorn + MySQL）
+
+前生产形态，保留作自行部署的参考（个人生产线以第五节容器化为目标形态）：
+
+```
+浏览器 ──> nginx (:80, 前端静态 + 反向代理)
+              │
+              └──> InteTool Flask 后端 (:5000, gunicorn, systemd 托管)
+                        ├── MySQL（业务库 {prefix}_InteTool）
+                        ├── OP 资产系统 MySQL（op_system 模块直连只读查询，经 OP_SYSTEM_DB_* 配置）
+                        └── 多云厂商 API（经 cloudinstancehandler，AK/SK 来自 cloud_account 表）
+```
+
+部署要点：
+
+1. `.env` 设 `APP_PROFILE=standalone`、`DB_BACKEND=mysql`，目录类配置改绝对路径；两把密钥**必须显式生成注入**（生成命令见 `.env.example` 注释）。轮换影响：`SECRET_KEY` 只作废已签发 token；`DATA_ENCRYPTION_KEY` 会使库内既有密文（SSH 密码等）不可解，需先迁移
+2. 首次启动自动创建 `admin` 用户并在控制台打印 12 位随机临时密码，**需立即登录修改**
+3. 依赖以 `requirements.txt` 为准（`pip install -r requirements.txt`；CID 行为 git 源引用，部署机需能访问 GitHub）；多云调用依赖自研包 `cloudinstancehandler`（见 [architecture.md](architecture.md#41-cloudinstancehandler多云-sdk-集成包自研)）
+4. nginx 反代与前端托管配置见 [前端 deployment.md](https://github.com/RainReam233/intetool-front/blob/main/docs/deployment.md)
+
+---
+
+## 五、容器部署（规划中）
+
+`docker-compose.yaml` 现为空文件。已定方向：GitHub Actions 构建镜像推阿里云 ACR（只用 ACR），部署端（局域网内部机器）`docker compose pull && up -d`。服务划分：`backend`（gunicorn）+ `frontend`（nginx 托管 dist 并反代 `/api`）+ `mysql` + `email-forwarder`；compose 归属本仓库，前端镜像构建见前端仓 deployment.md。
+
+配置经 compose 的 `environment` / `env_file` 注入（与第一、三节同一套机制）；密钥必须显式注入，**不打进镜像**。`DATA_ENCRYPTION_KEY` 与数据库 volume 同生命周期管理：库 volume 保留而密钥丢失 = 密文永久不可解。
+
+---
+
+## 六、部署验证清单
+
+服务起来后按序确认：
+
+1. `curl http://<host>:5000/health` 返回统一响应外壳（`code: "success"`）
+2. 经 nginx 反代后 `curl -i http://<host>/api/me` 返回后端的 401 JSON 而非 nginx 的 404/502（验证 `/api` 前缀未被吃掉）
+3. 登录一次并携带 token 调用任一接口，验证密钥链路；随即修改 admin 初始密码
+4. 若密钥是自动生成的（启动日志有 `App Bootstrap` 提示）：确认 `database/.secret_keys` 已纳入备份策略

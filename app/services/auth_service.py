@@ -2,8 +2,7 @@
 from app.services.user_service import UserService
 from app.schemas.user_schema import UserResponse
 from datetime import datetime, timedelta, timezone
-from flask import request,g
-from config import Config
+from flask import request, g, current_app
 import jwt
 from functools import wraps
 from app.config.permissions import PERMISSION_MAP
@@ -152,7 +151,11 @@ def require_role(allowed_roles):
 
 
 class AuthService:
-    SECRET_KEY = Config.SECRET_KEY
+    @staticmethod
+    def _secret_key() -> str:
+        # 运行时读 current_app.config，勿改回 import 时的类属性快照：
+        # 快照会把密钥固化为首次导入时的值，与按 app 注入（pytest 多 app、密钥轮换）脱节
+        return current_app.config["SECRET_KEY"]
 
     @classmethod
     def login(cls, username: str, password: str):
@@ -167,7 +170,7 @@ class AuthService:
         token = jwt.encode({
             'user_id': user_obj.id,
             'exp': exp
-        }, cls.SECRET_KEY, algorithm='HS256')
+        }, cls._secret_key(), algorithm='HS256')
 
         return {
             "access_token": token,
@@ -179,7 +182,7 @@ class AuthService:
     @classmethod
     def verify_token(cls, token):
         try:
-            payload = jwt.decode(token, cls.SECRET_KEY, algorithms=['HS256'])
+            payload = jwt.decode(token, cls._secret_key(), algorithms=['HS256'])
             return payload.get('user_id')
         except Exception:
             return None

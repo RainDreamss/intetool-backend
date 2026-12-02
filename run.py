@@ -2,18 +2,17 @@
 # sudo ../.venv/bin/python -m flask --app Main.py run --host=<监听地址> --port=80 --debug
 
 from app import create_app
-import os
 
-app = create_app(config_name=os.getenv('FLASK_CONFIG', 'default'))
+# profile 与监听地址均来自统一配置（settings.py：env > .env > 默认值）；
+# systemd/gunicorn 入口用 unit 的 --bind ${SERVER_HOST}:${SERVER_PORT}，与本文件同源
+app = create_app()
 
 if __name__ == '__main__':
-    # 特殊日志设置、信号处理等
+    # 特殊日志处理、信号处理等
     app.run(
-        host='0.0.0.0',
-        port=int(os.getenv('PORT', 5000)),
-        debug=True,
+        host=app.config['SERVER_HOST'],
+        port=int(app.config['SERVER_PORT']),
+        debug=app.config['DEBUG'],
         use_reloader=False,  # 某些环境下禁用 reloader
         threaded=True
     )
-
-

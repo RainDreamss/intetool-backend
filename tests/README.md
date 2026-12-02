@@ -12,8 +12,8 @@
 
 ## 隔离约定（重要）
 
-- **严禁连接生产**：本仓库为生产副本，测试中不得出现生产 MySQL、OP 老库（172.30.x.x）、Consul、真实云 AK/SK。
-- `conftest.py` 在 `create_app` 前用 monkeypatch 替换 `config.Config` 的 `SQLALCHEMY_BINDS` 与 `LOG_DIR` / `DATA_DIR` / `DOWNLOAD_DIR` 为 pytest 临时路径：每个测试独立 SQLite 临时库，不触碰 `database/`、`log/`、`download/` 真实目录。
+- **严禁连接生产**：本仓库为生产副本，测试中不得出现生产 MySQL、OP 老库（172.30.x.x）、真实云 AK/SK。
+- `conftest.py` 在 `create_app` 前用 `monkeypatch.setenv` 注入 env（`DB_BACKEND=sqlite`、`DATA_DIR` / `LOG_DIR` / `DOWNLOAD_DIR` 指向 pytest 临时路径、测试专用密钥）：配置读取优先级为 env > `.env`，因此每个测试都是独立 SQLite 临时库，不触碰 `database/`、`log/`、`download/` 真实目录，本机 `.env` 取值也不会渗入。
 - 测试用户经 `make_user` / `admin_headers` / `user_headers` fixture 显式创建，不依赖 `create_app` 引导的随机 admin 密码。
 - `create_app` 在存在 `en_name='main'` 阿里云账号时会真实调用云 API；临时库为空，不会触发（新增测试数据时注意勿造出该账号）。
 

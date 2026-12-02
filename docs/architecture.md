@@ -43,7 +43,7 @@ models（app/models/*.py）        模型层：flask_sqlalchemy Model 定义（O
 
 `app/__init__.py` 的 `create_app()` 按以下顺序完成初始化，理解它对排查"为什么某个模块没生效"很重要：
 
-1. 加载配置（`config.py`，`FLASK_CONFIG` 环境变量选择 `development` / `production`）。
+1. 加载配置（配置项统一声明于 `settings.py`，pydantic-settings 按 进程 env > `.env` > 默认值取值；`APP_PROFILE` 选择 test / standalone / container 形态；密钥缺失时自动生成并持久化到 `database/.secret_keys`，见 `app/utils/keys.py`）。
 2. 自动创建 `LOG_DIR` / `DATA_DIR` / `DOWNLOAD_DIR` 三个目录。
 3. 初始化日志（`app/utils/logger.py`）并注册**全局错误处理器**（`app/utils/error_handler.py`）。
 4. 注册 `before_request` / `after_request` 钩子：为每个请求生成 `g.trace_id`（可由请求头 `X-Trace-ID` 透传）并记录访问日志（method/url/status/ip/耗时）。
@@ -104,12 +104,8 @@ models（app/models/*.py）        模型层：flask_sqlalchemy Model 定义（O
 
 ### 4.2 旧 OP 资产系统 MySQL
 
-- `op_system` 模块通过 `config.py` 中的 `OP_SYSTEM_DB_*` 环境变量直连老库（独立于业务库 bind），做只读查询。
+- `op_system` 模块通过 `OP_SYSTEM_DB_*` 配置项（`.env`/环境变量，声明于 `settings.py`）直连老库（独立于业务库 bind），做只读查询。
 - 该模块是"桥接"性质（老 OP 资产系统即原资产系统）；2026-11-24 定位：过渡期保留并优化改进，最终由自建个人资产管理系统取代（见 TODO）。
-
-### 4.3 Consul
-
-- 用于存放可热加载的运行时开关（当前主要是调试日志开关），`GET /consul/reloadconf`（admin）触发重载。
 
 ---
 
@@ -118,8 +114,8 @@ models（app/models/*.py）        模型层：flask_sqlalchemy Model 定义（O
 ```
 intetool-backend/
 ├── run.py                  # 本地测试启动入口（生产用 script/intetool.service）
-├── config.py               # 配置：开发(SQLite)/生产(MySQL) 切换、OP 资产库连接、目录常量
-├── config_consul.py        # Consul 相关配置
+├── settings.py             # 配置项唯一声明处（pydantic-settings：env > .env > 默认值）
+├── config.py               # settings → Flask config 桥接、业务库/OP 老库 URI 拼装
 ├── pytest.ini              # pytest 配置（testpaths、integration 标记）
 ├── docker-compose.yaml     # （空文件，Docker 化尚未落地）
 ├── app/

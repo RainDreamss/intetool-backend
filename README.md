@@ -21,8 +21,8 @@ InteTool 是一套**面向多云环境的内网云运维工具系统**（Web 工
 | ORM | Flask-SQLAlchemy（`SQLALCHEMY_BINDS` 多库绑定） |
 | 参数/响应校验 | Pydantic（schemas 层） |
 | 认证 | JWT（HS256，有效期 24h） |
-| 数据库 | 开发 SQLite（自动建库建表）/ 生产 MySQL（`MYSQL_*` 环境变量切换） |
-| 缓存 / 配置中心 | flask-caching / Consul（调试日志开关热加载） |
+| 数据库 | SQLite（默认，自动建库建表）/ MySQL（`.env` 中 `DB_BACKEND=mysql` 显式切换） |
+| 配置 | pydantic-settings：统一入口 `.env`（模板 `.env.example`），取值优先级 env > .env > 默认值 |
 | 多云调用 | 自研包 `cloudinstancehandler` |
 
 ## 快速开始（本地开发）
@@ -30,18 +30,20 @@ InteTool 是一套**面向多云环境的内网云运维工具系统**（Web 工
 依赖安装在工作区共享 venv（`~/workspace/.venv`），系统 python3 无依赖：
 
 ```bash
-~/workspace/.venv/bin/python run.py        # development 模式：自动建 SQLite 库表并初始化 admin（临时密码打印到控制台）
+cp .env.example .env                       # 可选：不建也能跑（本机形态密钥自动生成），配置项说明见模板
+~/workspace/.venv/bin/python run.py        # 自动建 SQLite 库表、初始化 admin（临时密码打印到控制台）
 ~/workspace/.venv/bin/python -m pytest     # 运行测试（隔离临时库，不触碰 database/，见 tests/README.md）
 ```
 
-生产部署（systemd + nginx + MySQL、数据库初始化）见 [`docs/deployment.md`](docs/deployment.md)。
+部署形态（本机测试 systemd / 单机 nginx + gunicorn / 容器化）与数据库配置见 [`docs/deployment.md`](docs/deployment.md)。
 
 ## 项目结构
 
 ```
 intetool-backend/
 ├── run.py               # 本地测试启动入口（生产用 script/intetool.service）
-├── config.py            # 开发(SQLite)/生产(MySQL) 配置切换、目录常量
+├── settings.py          # 配置项唯一声明处（pydantic-settings：env > .env > 默认值）
+├── config.py            # settings → Flask config 桥接、数据库 URI 拼装
 ├── pytest.ini           # pytest 配置
 ├── app/                 # Flask 应用本体：routes / schemas / services / dao / models 五层 + utils
 ├── docs/                # 接口文档 + 架构/部署/开发文档（索引：docs/README.md）
@@ -65,7 +67,7 @@ intetool-backend/
 | remote_host | `/api/remotehosts` | SSH 凭证管理 + 远程 `/etc/hosts` 批量增删查 |
 | email_forwarder | `/api` | 邮箱、转发/屏蔽规则、通知机器人管理 |
 | op_system | `/api/op-system` | 旧 OP 资产系统查询、ping/DNS 拨测（过渡期保留，最终由个人资产管理系统取代） |
-| system（consul.py） | `/` | `/health` 健康检查、Consul 配置热加载 |
+| system（health.py） | `/` | `/health` 健康检查 |
 
 各模块接口明细与全量速查表见 [`docs/README.md`](docs/README.md)。
 

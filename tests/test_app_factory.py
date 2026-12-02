@@ -7,8 +7,7 @@
 # 每个已启用蓝图至少抽一条代表性路由（蓝图自动注册机制的回归哨兵）
 EXPECTED_RULES = [
     "/api/auth",                        # auth
-    "/health",                          # consul（system）
-    "/consul/reloadconf",               # consul（system）
+    "/health",                          # health（system）
     "/api/me",                          # user
     "/api/cloud-accounts",              # cloud_account
     "/api/cloud-tools/aliyun/regions",  # cloud_tool
@@ -40,6 +39,12 @@ def test_disabled_modules_not_registered(app):
     # main.py（2026-11-18）与 log_viewer.py（2026-11-21）均已删除，断言保留作回归哨兵
     assert "main" not in app.blueprints
     assert "log_viewer" not in app.blueprints
+
+
+def test_consul_routes_removed(app):
+    # Consul 已全量下线（配置统一走 .env），/health 保留于 health.py；断言作回归哨兵
+    rules = {r.rule for r in app.url_map.iter_rules()}
+    assert "/consul/reloadconf" not in rules
 
 
 def test_admin_user_bootstrapped(app):

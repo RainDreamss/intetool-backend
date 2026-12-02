@@ -55,4 +55,4 @@
   ~/workspace/.venv/bin/python -m pytest -m "not integration"
   ```
 
-- 红线：测试**严禁**连接生产 MySQL / OP 老库 / Consul / 真实云 API；一律走 `conftest.py` 的隔离 fixture（临时 SQLite）。
+- 红线：测试**严禁**连接生产 MySQL / OP 老库 / 真实云 API；一律走 `conftest.py` 的隔离 fixture（env 注入：临时 SQLite + 临时目录 + 测试密钥，优先级高于 `.env`，本机配置不渗入）。

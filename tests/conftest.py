@@ -2,10 +2,12 @@
 pytest 全局配置与公共 fixtures。
 
 隔离策略（重要，详见 tests/README.md）：
-    本仓库为生产副本，测试严禁连接生产 MySQL / OP 老库 / Consul / 真实云 API。
-    本文件在 create_app 前用 monkeypatch 替换 config.Config 的数据库与目录常量
-    为 pytest 临时路径：每个测试独立 SQLite 临时库，不触碰 database/、log/、
-    download/ 等项目真实目录。
+    本仓库为生产副本，测试严禁连接生产 MySQL / OP 老库 / 真实云 API。
+    配置由 pydantic-settings 统一读取，优先级为 进程 env > .env 文件 > 默认值，
+    因此本文件在 create_app 前用 monkeypatch.setenv 注入 env 即可完全隔离：
+    临时 SQLite（DATA_DIR 指向 tmp_path）+ 临时目录 + 测试专用密钥，
+    本机 .env 的任何取值都不会渗入测试，也不触碰 database/、log/、download/
+    等项目真实目录。
 
     测试用户经 make_user / admin_headers / user_headers fixture 显式创建，
     不依赖 create_app 引导的随机 admin 密码。
@@ -16,28 +18,31 @@ pytest 全局配置与公共 fixtures。
 import sys
 from pathlib import Path
 
-# 项目未安装为包，把项目根加入 sys.path，使 config / app 可导入
+# 项目未安装为包，把项目根加入 sys.path，使 settings / config / app 可导入
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import pytest
+from cryptography.fernet import Fernet
 
-import config as root_config
 from app import create_app, db
 
 
 @pytest.fixture()
 def app(tmp_path, monkeypatch):
-    """独立 Flask 应用实例：临时 SQLite + 临时目录，与真实环境完全隔离。"""
-    db_uri = f"sqlite:///{tmp_path / 'test_InteTool.db'}"
-    monkeypatch.setattr(root_config.Config, "SQLALCHEMY_BINDS", {"InteTool": db_uri})
-    monkeypatch.setattr(root_config.Config, "SQLALCHEMY_DATABASE_URI", db_uri)
-    monkeypatch.setattr(root_config.Config, "LOG_DIR", str(tmp_path / "log"))
-    monkeypatch.setattr(root_config.Config, "DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(root_config.Config, "DOWNLOAD_DIR", str(tmp_path / "download"))
-    monkeypatch.setattr(root_config.Config, "ENABLE_DEBUG_LOG", False)
+    """独立 Flask 应用实例：env 注入式全隔离，与真实环境（含本机 .env）无关。"""
+    monkeypatch.setenv("APP_PROFILE", "test")
+    monkeypatch.setenv("DB_BACKEND", "sqlite")
+    monkeypatch.setenv("SECRET_KEY", "pytest-only-not-a-real-key")
+    monkeypatch.setenv("DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path / "download"))
+    monkeypatch.setenv("ENABLE_DEBUG_LOG", "false")
+    # 双保险：即使 shell 环境残留 MYSQL_*，也不得影响测试（DB_BACKEND 已锁 sqlite）
+    monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
 
-    application = create_app("development")
+    application = create_app()
     application.config.update(TESTING=True)
     yield application
 
@@ -85,7 +90,7 @@ def admin_headers(client, make_user):
 
 @pytest.fixture()
 def user_headers(client, make_user):
-    """普通 user 角色请求头。"""
+    """普通 user 角色请求头（Authorization: Bearer <token>）。"""
     creds = make_user("pytest_user", role="user")
     token = login(client, creds["username"], creds["password"])
     return {"Authorization": f"Bearer {token}"}

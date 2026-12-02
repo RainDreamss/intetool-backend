@@ -1,96 +1,91 @@
-# config.py
+# config.py — settings → Flask config 的桥接层
+#
+# 配置项的唯一声明处是根目录 settings.py（pydantic-settings，取值优先级
+# 进程 env > .env > 默认值）。本文件只做三件事：
+#   1) build_flask_config()：构造 Settings、解析密钥、产出 create_app 用的 dict
+#   2) 拼装数据库 URI（业务库 / OP 老库）
+#   3) 保留 OP_SYSTEM_DB_URI 模块级常量，供 op_system_dao 的既有模块级 import
+# 不要再往这里添加配置项，也不要在这里写死任何环境相关值。
 import os
 from urllib.parse import quote_plus  # 防止密码含特殊字符
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+from settings import BASE_DIR, LEGACY_PROFILE_MAP, Settings
 
-# OP系统数据库配置(临时模块) #
-# 2026-11-18 git 重建净化：原前公司环境默认值（内网地址/账号/口令）已移除；
-# 如需启用 op_system 模块，请通过 OP_SYSTEM_DB_* 环境变量注入（模块保留，方向为优化改进；2026-11-24 定位变更）。
-OP_SYSTEM_DB_HOST = os.getenv("OP_SYSTEM_DB_HOST", "localhost")
-OP_SYSTEM_DB_PORT = int(os.getenv("OP_SYSTEM_DB_PORT", "3306"))
-OP_SYSTEM_DB_USER = os.getenv("OP_SYSTEM_DB_USER", "")
-OP_SYSTEM_DB_PASS = os.getenv("OP_SYSTEM_DB_PASS", "")
-OP_SYSTEM_DB_NAME = os.getenv("OP_SYSTEM_DB_NAME", "")
 
-OP_SYSTEM_DB_URI = (
-    f"mysql+pymysql://{OP_SYSTEM_DB_USER}:{quote_plus(OP_SYSTEM_DB_PASS)}"
-    f"@{OP_SYSTEM_DB_HOST}:{OP_SYSTEM_DB_PORT}/{OP_SYSTEM_DB_NAME}"
-    "?charset=latin1"
-)
-#############################
+def build_op_system_uri(s: Settings) -> str:
+    """OP 老库连接串（op_system 模块只读直连；未配置账号时为一个连不通的 URI，
+    模块调用时报错——这是预期行为，注入 OP_SYSTEM_DB_* 即可用）。"""
+    return (
+        f"mysql+pymysql://{s.op_system_db_user}:{quote_plus(s.op_system_db_pass)}"
+        f"@{s.op_system_db_host}:{s.op_system_db_port}/{s.op_system_db_name}"
+        "?charset=latin1"
+    )
 
-def build_db_uri(db_name: str) -> str:
-    """
-    根据环境变量自动选择 SQLite 或 MySQL。
-    切换方式：
-      - 默认：SQLite（当 MYSQL_PASSWORD 未设置或为空）
-      - 启用 MySQL：设置 MYSQL_PASSWORD（即使为空字符串也视为启用）
-    """
-    # 从环境变量读取 MySQL 配置
-    mysql_host = os.getenv('MYSQL_HOST', 'localhost')
-    mysql_port = os.getenv('MYSQL_PORT', '3306')
-    mysql_user = os.getenv('MYSQL_USER', 'admin')
-    mysql_password = os.getenv('MYSQL_PASSWORD')  # 可为 None
-    mysql_prefix = os.getenv('MYSQL_DATABASE_PREFIX', 'intetool')
 
-    if mysql_password:
-        pwd = quote_plus(mysql_password or '')  # 安全处理 None 或空密码
+# 模块级常量：op_system_dao 在 import 时取用（与旧行为一致，取值来自进程 env 与 .env）
+OP_SYSTEM_DB_URI = build_op_system_uri(Settings())
+
+
+def build_db_uri(db_name: str, s: Settings) -> str:
+    """业务库连接串。DB_BACKEND 显式开关（废弃旧的 MYSQL_PASSWORD 隐式切换）：
+    sqlite → DATA_DIR/{db_name}.db（自动建目录）；mysql → 缺账号口令即启动失败。"""
+    if s.db_backend == "mysql":
+        if not s.mysql_user or not s.mysql_password:
+            raise RuntimeError(
+                "DB_BACKEND=mysql 但 MYSQL_USER / MYSQL_PASSWORD 未配置"
+                "（经 .env 或环境变量注入）；未就绪前请保持 DB_BACKEND=sqlite"
+            )
+        pwd = quote_plus(s.mysql_password)
         return (
-            f"mysql+pymysql://{mysql_user}:{pwd}@{mysql_host}:{mysql_port}/"
-            f"{mysql_prefix}_{db_name}?charset=utf8mb4"
+            f"mysql+pymysql://{s.mysql_user}:{pwd}@{s.mysql_host}:{s.mysql_port}/"
+            f"{s.mysql_database_prefix}_{db_name}?charset=utf8mb4"
         )
-    else:
-        # 使用 SQLite
-        db_path = os.path.join(BASE_DIR, 'database', f'{db_name}.db')
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
-        return f"sqlite:///{db_path}"
+    db_path = s.resolved_dir("data_dir") / f"{db_name}.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{db_path}"
 
-class Config:
-    SECRET_KEY = os.environ.get('SECRET_KEY') or 'SDOn1lSKw1CrazyOkkSDRainDream18SdpD'
-    SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    LOG_DIR = os.path.join(BASE_DIR, 'log')
-    DATA_DIR = os.path.join(BASE_DIR, 'database')
-    DOWNLOAD_DIR = os.path.join(BASE_DIR, 'download')
+def build_flask_config(config_name: str = None) -> dict:
+    """create_app 的唯一配置入口。
 
-    # 是否开启调试日志，与DEBUG标志位为或关系，只有两者为False时才关闭
-    ENABLE_DEBUG_LOG = os.getenv('ENABLE_DEBUG_LOG', 'True').lower() in ('1', 'true', 'yes')
-    SQLALCHEMY_ENGINE_OPTIONS = {
-        'pool_pre_ping': True,
-        'pool_recycle': 3600,
-        'echo': False
+    config_name：显式指定 profile（兼容旧值 development/production，经
+    LEGACY_PROFILE_MAP 映射）；None 时依次看旧 FLASK_CONFIG 环境变量、APP_PROFILE。
+    密钥解析（含自动生成/持久化，见 app/utils/keys.py）在此完成，缺失且不可生成
+    时抛 RuntimeError 拒绝启动。
+    """
+    profile = config_name
+    if profile in LEGACY_PROFILE_MAP:
+        profile = LEGACY_PROFILE_MAP[profile]
+    if profile is None:
+        legacy = os.getenv("FLASK_CONFIG")  # 过渡兼容：旧 unit/旧习惯仍可能设它
+        profile = LEGACY_PROFILE_MAP.get(legacy) if legacy else None
+
+    s = Settings(app_profile=profile) if profile else Settings()
+
+    # 延迟到函数内 import：app.utils 属 app 包，模块顶层 import 会与
+    # app/__init__.py → config.py 形成导入环（调用时 app 包必已加载完毕）
+    from app.utils.keys import resolve_keys
+    secret_key, data_encryption_key = resolve_keys(s)
+
+    db_uri = build_db_uri("InteTool", s)
+    return {
+        "SECRET_KEY": secret_key,
+        "DATA_ENCRYPTION_KEY": data_encryption_key,
+        "SQLALCHEMY_TRACK_MODIFICATIONS": False,
+        "SQLALCHEMY_ENGINE_OPTIONS": {
+            "pool_pre_ping": True,
+            "pool_recycle": 3600,
+            "echo": False,
+        },
+        "SQLALCHEMY_BINDS": {"InteTool": db_uri},
+        "SQLALCHEMY_DATABASE_URI": db_uri,
+        "LOG_DIR": str(s.resolved_dir("log_dir")),
+        "DATA_DIR": str(s.resolved_dir("data_dir")),
+        "DOWNLOAD_DIR": str(s.resolved_dir("download_dir")),
+        "ENABLE_DEBUG_LOG": s.enable_debug_log,
+        "DEBUG": s.resolved_debug,
+        "SERVER_HOST": s.server_host,
+        "SERVER_PORT": s.server_port,
+        "APP_PROFILE": s.app_profile,
+        "DB_BACKEND": s.db_backend,
     }
-
-    SQLALCHEMY_BINDS = {
-        "InteTool": build_db_uri("InteTool"),
-        # "EmailForwarder": build_db_uri("EmailForwarder")
-    }
-
-    # 主数据库（可选，通常指向其中一个 bind）
-    SQLALCHEMY_DATABASE_URI = SQLALCHEMY_BINDS["InteTool"]    
-
-class DevelopmentConfig(Config):
-    DEBUG = True
-
-class ProductionConfig(Config):
-    DEBUG = False
-    LOG_DIR = "/var/log/InteTool"
-    DOWNLOAD_DIR = "/data/InteTool/download"
-
-config = {
-    'development': DevelopmentConfig,
-    'production': ProductionConfig,
-    'default': DevelopmentConfig
-}
-
-# # 获取项目所在目录
-
-# # 自动锚定各模块数据存储路径
-# LOG_DIR = os.path.join(BASE_DIR, 'log')
-# DATA_DIR = os.path.join(BASE_DIR, 'database')
-# DOWNLOAD_DIR = os.path.join(BASE_DIR, 'download')
-
-# # 配置数据库路径
-# InteTool_DB_PATH = os.path.join(DATA_DIR, 'InteTool.db')
-# EmailForwarder_DB_PATH = os.path.join(DATA_DIR, 'EmailForwarder.db')
