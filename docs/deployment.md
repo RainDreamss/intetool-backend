@@ -11,8 +11,8 @@
 | 形态 | 用途 | 状态 | 章节 |
 |---|---|---|---|
 | 本机测试部署 | WSL 上 systemd 托管 gunicorn（生产同构入口），联调与回归 | 已在用 | 第二节 |
-| 单机部署 | 一台机器 nginx + gunicorn + MySQL，不依赖 docker | 前生产形态作参考，个人生产线未实施 | 第三、四节 |
-| 容器部署 | CI 构建镜像推阿里云 ACR，部署端 compose 起服务 | 规划中（`docker-compose.yaml` 为空文件） | 第五节 |
+| 单机部署 | 一台机器 nginx + gunicorn + MySQL，不依赖 docker | 正式支持（提供用户选择） | 第三、四节 |
+| 容器部署 | CI 构建镜像推阿里云 ACR，部署端 compose 起服务 | 重点方向，规划中（`docker-compose.yaml` 为空文件） | 第五节 |
 
 配置入口（三形态通用）：
 
@@ -72,7 +72,7 @@ sudo systemctl stop intetool       # 测试完停止（PartOf 耦合连带停 my
 
 ## 四、单机部署（nginx + gunicorn + MySQL）
 
-前生产形态，保留作自行部署的参考（个人生产线以第五节容器化为目标形态）：
+正式支持的部署形态之一（提供用户选择）；容器化落地后为重点形态，单机长期保留：
 
 ```
 浏览器 ──> nginx (:80, 前端静态 + 反向代理)
