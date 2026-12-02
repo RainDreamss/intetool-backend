@@ -4,6 +4,8 @@ InteTool 是一套**面向多云环境的内网云运维工具系统**（Web 工
 
 > 本仓库源自作者前公司的生产代码副本，现转入个人维护。部署形态见 [`docs/deployment.md`](docs/deployment.md)。
 
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 ## 特性
 
 - **多云工具 Web 化**：云账号（AK/SK）管理、RAM 子用户批量查询、IP 定位与 EIP 实例查询、共享带宽包 / EIP 带宽排行
@@ -81,3 +83,7 @@ intetool-backend/
 ## 变更日志
 
 见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+本项目基于 Apache License 2.0 开源，详见 [LICENSE](LICENSE)。
