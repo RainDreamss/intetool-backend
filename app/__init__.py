@@ -163,6 +163,16 @@ def create_app(config_name=None):
         bootstrap_logger.error(f"Failed to initialize Aliyun regions data: {e}", exc_info=True)
         print(f" * App Bootstrap: Error - Failed to initialize Aliyun regions: {e}")
 
+    # === 后台任务崩溃恢复 ===
+    # 把上次进程重启遗留的 pending/running 任务标记为 failed（单 worker 部署下安全）。
+    # 任务实体经 task_runner.register_task_entity 注册，详见 app/utils/task_runner.py。
+    try:
+        from app.utils.task_runner import recover_stale_tasks
+        recover_stale_tasks(app)
+    except Exception as e:
+        bootstrap_logger.error(f"Failed to recover stale background tasks: {e}", exc_info=True)
+        print(f" * App Bootstrap: Error - Failed to recover stale background tasks: {e}")
+
     return app
 
 # 多线程异常钩子
