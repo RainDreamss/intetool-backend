@@ -6,7 +6,7 @@ from app.schemas.oper_group_schema import (
 )
 from app.services.oper_group_service import OperGroupService
 from app.services.auth_service import require_auth, require_role
-from app.utils.api_response import api_response
+from app.utils.api_response import api_response, api_response_pagination
 from app.exceptions import ValidationError
 from app.utils.transaction import with_transaction
 
@@ -18,8 +18,7 @@ bp = Blueprint('oper_group', __name__, url_prefix='/api')
 @bp.route('/oper-groups', methods=['GET'])
 def list_oper_groups():
     # 查询参数校验：统一抛 ValidationError，由全局 handler 渲染为 400
-    # 注意：这里**不能**复用 PaginationQuery —— 本接口的参数名是 page_size，
-    # 而 PaginationQuery 用的是 per_page，替换会造成接口契约变更。
+    # 注意：查询参数名仍是 page_size（历史契约），响应外壳已统一为标准分页结构。
     # 原实现是「自抛自捕」：try 内 raise ValueError 又被自己的 except 捕获，
     # 现拆成两条独立路径，语义更清晰。
     try:
@@ -41,13 +40,12 @@ def list_oper_groups():
         page=page,
         per_page=per_page
     )
-    return api_response(data={
-        'oper_groups': [g.model_dump(mode="json") for g in groups],
-        'total': total,
-        'page': page,
-        'per_page': per_page,
-        'pages': (total + per_page - 1) // per_page
-    })
+    return api_response_pagination(
+        items=groups,
+        total=total,
+        page=page,
+        per_page=per_page
+    )
 
 
 @bp.route('/oper-groups/<int:gid>', methods=['GET'])

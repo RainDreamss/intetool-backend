@@ -39,7 +39,7 @@
 | `owner` / `backup_oper` | 非空，≤ 64 字符（允许中文/英文/数字/空格/常见符号；`backup_oper` 可不传） |
 | `description` | ≤ 1000 字符 |
 
-> ⚠️ 本模块分页响应为**自定义外壳**（`data.oper_groups` + `data.pages`），与全局标准分页结构不同。
+> 本模块分页响应已统一为标准外壳（`data.items` + `data.pagination`），与全局分页结构一致。
 
 ---
 
@@ -68,11 +68,13 @@
   "code": "success",
   "message": "Success",
   "data": {
-    "oper_groups": [ {运维组对象}, ... ],
-    "total": 42,
-    "page": 1,
-    "per_page": 20,
-    "pages": 3
+    "items": [ {运维组对象}, ... ],
+    "pagination": {
+      "page": 1,
+      "per_page": 20,
+      "total": 42,
+      "total_pages": 3
+    }
   },
   "trace_id": "..."
 }
