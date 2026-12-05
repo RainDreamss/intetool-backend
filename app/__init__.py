@@ -173,6 +173,14 @@ def create_app(config_name=None):
         bootstrap_logger.error(f"Failed to recover stale background tasks: {e}", exc_info=True)
         print(f" * App Bootstrap: Error - Failed to recover stale background tasks: {e}")
 
+    # === 告警扫描 Namespace↔资源类型映射种子（幂等灌入，不覆盖用户改动）===
+    try:
+        from app.services.alarm_scan_service import AlarmScanService
+        AlarmScanService.seed_ns_type_map(app)
+    except Exception as e:
+        bootstrap_logger.error(f"Failed to seed alarm ns-type map: {e}", exc_info=True)
+        print(f" * App Bootstrap: Error - Failed to seed alarm ns-type map: {e}")
+
     return app
 
 # 多线程异常钩子

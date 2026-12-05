@@ -1,0 +1,68 @@
+[
+  {
+    "provider": "aliyun",
+    "namespace": "acs_ecs_dashboard",
+    "resource_type_pattern": "ACS::ECS::%",
+    "note": "阿里云云监控 ECS 命名空间（含实例/磁盘等 ECS:: 前缀类型）"
+  },
+  {
+    "provider": "aliyun",
+    "namespace": "acs_rds_dashboard",
+    "resource_type_pattern": "ACS::RDS::%",
+    "note": "阿里云云监控 RDS 命名空间"
+  },
+  {
+    "provider": "aliyun",
+    "namespace": "acs_slb_dashboard",
+    "resource_type_pattern": "ACS::SLB::%",
+    "note": "阿里云云监控 SLB 命名空间"
+  },
+  {
+    "provider": "aliyun",
+    "namespace": "acs_oss_dashboard",
+    "resource_type_pattern": "ACS::OSS::%",
+    "note": "阿里云云监控 OSS 命名空间"
+  },
+  {
+    "provider": "huaweicloud",
+    "namespace": "SYS.ECS",
+    "resource_type_pattern": "ecs.%",
+    "note": "华为云 CES ECS 命名空间（ecs.cloudservers 等）"
+  },
+  {
+    "provider": "huaweicloud",
+    "namespace": "SYS.RDS",
+    "resource_type_pattern": "rds.%",
+    "note": "华为云 CES RDS 命名空间"
+  },
+  {
+    "provider": "huaweicloud",
+    "namespace": "SYS.DCS",
+    "resource_type_pattern": "dcs.%",
+    "note": "华为云 CES DCS(Redis) 命名空间"
+  },
+  {
+    "provider": "huaweicloud",
+    "namespace": "SYS.ELB",
+    "resource_type_pattern": "elb.%",
+    "note": "华为云 CES ELB 命名空间"
+  },
+  {
+    "provider": "huaweicloud",
+    "namespace": "SYS.NAT",
+    "resource_type_pattern": "nat.%",
+    "note": "华为云 CES NAT 命名空间"
+  },
+  {
+    "provider": "tencentcloud",
+    "namespace": "QCE.CVM",
+    "resource_type_pattern": "qcs::cvm::%",
+    "note": "腾讯云监控 CVM 命名空间（与 CID NAMESPACE_DIMENSION_KEY 对齐）"
+  },
+  {
+    "provider": "tencentcloud",
+    "namespace": "QCE.CVMDEV",
+    "resource_type_pattern": "qcs::cvm::%",
+    "note": "腾讯云监控专用宿主机 CVM 命名空间"
+  }
+]

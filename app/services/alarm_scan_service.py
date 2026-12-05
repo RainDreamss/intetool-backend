@@ -1,0 +1,509 @@
+# app/services/alarm_scan_service.py
+"""告警扫描 service：profile CRUD + 扫描任务（后台线程）+ 结果查询 + 映射表管理。
+
+L4 判定分工（计划文档 1.6 节）：
+- SQL 重活（ScanCandidateDAO.select_candidates）：profile/scope 过滤 +
+  NOT EXISTS 排除 INSTANCE 覆盖；
+- service 纯函数（_evaluate_candidates）：对候选集应用白名单通配、ALL 覆盖
+  （Namespace↔类型映射 + 腾讯 policy_regions 地域包含）、TAG/GROUP 疑似覆盖。
+  覆盖规则集本身很小（几十条），Python 循环避免 LIKE/JSON 数组包含的
+  SQLite/MySQL 方言坑；候选集最坏 = 全量资产，万级循环无压力。
+
+统计口径：一律 distinct 资源数（修复老脚本火山"merge 行数当资源数"的 bug）。
+"""
+import fnmatch
+import json
+import logging
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from app import db
+from app.dao.alarm_rule_dao import AlarmRuleResourceDAO, AlarmRuleSyncDAO
+from app.dao.alarm_scan_dao import (NsTypeMapDAO, ScanCandidateDAO, ScanDAO,
+                                    ScanFindingDAO, ScanProfileDAO)
+from app.dao.cloud_account_dao import CloudAccountDAO
+from app.dao.cloud_resource_dao import ResourceSyncDAO
+from app.exceptions import ConflictError, ResourceNotFoundError, ValidationError
+from app.models.alarm_scan import Scan, _utcnow
+from app.schemas.alarm_scan_schema import (NsTypeMapCreateRequest,
+                                           NsTypeMapResponse,
+                                           NsTypeMapUpdateRequest,
+                                           ScanFindingResponse,
+                                           ScanProfileCreateRequest,
+                                           ScanProfileResponse,
+                                           ScanProfileUpdateRequest,
+                                           ScanResponse, ScanScope)
+from app.utils.audit_logger import log_user_action
+from app.utils.task_runner import TaskAlreadyRunning, submit_task
+
+logger = logging.getLogger("app.alarm_scan")
+
+_ERROR_TEXT_LIMIT = 2000
+_WARNING_TEXT_LIMIT = 1000
+_TASK_KIND = "alarm_scan"
+
+FINDING_UNCOVERED = "UNCOVERED"
+FINDING_SUSPECTED = "SUSPECTED_COVERED"
+
+_SEED_FILE = Path(__file__).resolve().parent.parent / "data" / "alarm_ns_type_map_seed.json"
+
+
+def _like_pattern_to_fnmatch(pattern: str) -> str:
+    """SQL LIKE 通配 → fnmatch 通配（% → *、_ → ?）。映射表模式仅这两种通配。"""
+    return pattern.replace("%", "*").replace("_", "?")
+
+
+class AlarmScanService:
+    # ------------------------------------------------------------------
+    # Namespace↔类型映射：种子灌入（create_app 调用，幂等）
+    # ------------------------------------------------------------------
+    @classmethod
+    def seed_ns_type_map(cls, app) -> int:
+        try:
+            entries = json.loads(_SEED_FILE.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            app.logger.exception("failed to load ns_type_map seed file")
+            return 0
+        with app.app_context():
+            return NsTypeMapDAO.seed_missing(entries)
+
+    # ------------------------------------------------------------------
+    # profile CRUD（请求线程）
+    # ------------------------------------------------------------------
+    @classmethod
+    def create_profile(cls, req: ScanProfileCreateRequest,
+                       operator_id: Optional[int]) -> ScanProfileResponse:
+        if req.account_en_name:
+            account = CloudAccountDAO.get_by_en_name(req.account_en_name)
+            if not account:
+                raise ResourceNotFoundError("CloudAccount", req.account_en_name)
+            if account.cloud_provider != req.provider:
+                raise ValidationError(
+                    f"provider '{req.provider}' does not match account "
+                    f"'{req.account_en_name}' provider '{account.cloud_provider}'")
+        if ScanProfileDAO.get_by_scope_name(req.provider, req.account_en_name, req.name):
+            raise ConflictError(
+                "a profile with this name already exists for the same provider/account scope")
+        profile = ScanProfileDAO.create(
+            name=req.name, provider=req.provider,
+            account_en_name=req.account_en_name,
+            config=req.config.model_dump(), created_by=operator_id,
+            is_active=req.is_active)
+        db.session.commit()
+        log_user_action(action='create_scan_profile', operator_id=operator_id,
+                        target_type='scan_profile', target_id=profile.id)
+        return ScanProfileResponse(**ScanProfileDAO.serialize(profile))
+
+    @classmethod
+    def update_profile(cls, profile_id: int, req: ScanProfileUpdateRequest,
+                       operator_id: Optional[int]) -> ScanProfileResponse:
+        profile = ScanProfileDAO.get_by_id(profile_id)
+        if not profile:
+            raise ResourceNotFoundError("ScanProfile", profile_id)
+        if req.name is not None and req.name != profile.name:
+            if ScanProfileDAO.get_by_scope_name(profile.provider,
+                                                profile.account_en_name, req.name):
+                raise ConflictError(
+                    "a profile with this name already exists for the same provider/account scope")
+            profile.name = req.name
+        if req.config is not None:
+            profile.config_json = json.dumps(req.config.model_dump(), ensure_ascii=False)
+        if req.is_active is not None:
+            profile.is_active = req.is_active
+        db.session.commit()
+        log_user_action(action='update_scan_profile', operator_id=operator_id,
+                        target_type='scan_profile', target_id=profile.id)
+        return ScanProfileResponse(**ScanProfileDAO.serialize(profile))
+
+    @classmethod
+    def delete_profile(cls, profile_id: int, operator_id: Optional[int]) -> None:
+        profile = ScanProfileDAO.get_by_id(profile_id)
+        if not profile:
+            raise ResourceNotFoundError("ScanProfile", profile_id)
+        ScanProfileDAO.delete(profile)
+        db.session.commit()
+        log_user_action(action='delete_scan_profile', operator_id=operator_id,
+                        target_type='scan_profile', target_id=profile_id)
+
+    @classmethod
+    def list_profiles(cls, provider: Optional[str], account_en_name: Optional[str],
+                      page: int, per_page: int) -> Tuple[List[ScanProfileResponse], int]:
+        profiles, total = ScanProfileDAO.list_profiles(
+            provider=provider, account_en_name=account_en_name,
+            page=page, per_page=per_page)
+        return [ScanProfileResponse(**ScanProfileDAO.serialize(p)) for p in profiles], total
+
+    @classmethod
+    def resolve_profile(cls, provider: str, account_en_name: str,
+                        profile_id: Optional[int]) -> Tuple[Optional[int], Dict[str, Any]]:
+        """解析生效 profile → (profile_id|None, config dict)。
+
+        显式 profile_id：校验存在性 + provider/账号归属；缺省：账号级 active →
+        云级默认 → 空配置（全量扫描无过滤）。
+        """
+        if profile_id is not None:
+            profile = ScanProfileDAO.get_by_id(profile_id)
+            if not profile:
+                raise ResourceNotFoundError("ScanProfile", profile_id)
+            if profile.provider != provider:
+                raise ValidationError(
+                    f"profile #{profile_id} is for provider '{profile.provider}', "
+                    f"but account provider is '{provider}'")
+            if profile.account_en_name not in (None, account_en_name):
+                raise ValidationError(
+                    f"profile #{profile_id} belongs to account "
+                    f"'{profile.account_en_name}', not '{account_en_name}'")
+            config = json.loads(profile.config_json) if profile.config_json else {}
+            return profile.id, config
+        profile = ScanProfileDAO.resolve(provider, account_en_name)
+        if profile:
+            config = json.loads(profile.config_json) if profile.config_json else {}
+            return profile.id, config
+        return None, {}
+
+    # ------------------------------------------------------------------
+    # 发起扫描（请求线程）
+    # ------------------------------------------------------------------
+    @classmethod
+    def start_scan(cls, account_en_name: str, operator_id: Optional[int],
+                   profile_id: Optional[int], scope: ScanScope) -> ScanResponse:
+        account = CloudAccountDAO.get_by_en_name(account_en_name)
+        if not account:
+            raise ResourceNotFoundError("CloudAccount", account_en_name)
+        provider = account.cloud_provider
+
+        resource_sync = ResourceSyncDAO.get_latest_usable(account_en_name)
+        if not resource_sync:
+            raise ValidationError(
+                "no usable resource snapshot for this account — run POST "
+                "/api/resources/sync first (a 'partial' snapshot is usable with caution)")
+        alarm_sync = AlarmRuleSyncDAO.get_latest_usable(account_en_name)
+        if not alarm_sync:
+            raise ValidationError(
+                "no successful alarm rule sync for this account — run POST "
+                "/api/alarm-rules/sync first")
+
+        resolved_profile_id, _cfg = cls.resolve_profile(provider, account_en_name, profile_id)
+
+        if ScanDAO.has_unfinished(account_en_name):
+            raise ConflictError("A scan task is already pending/running for this account")
+
+        scan = ScanDAO.create(
+            account_en_name, provider,
+            resource_sync_id=resource_sync.id, alarm_sync_id=alarm_sync.id,
+            profile_id=resolved_profile_id,
+            scope=scope.model_dump(exclude_none=True), created_by=operator_id)
+        # 提前 commit：后台线程的独立 session 必须能看到这一行
+        db.session.commit()
+        log_user_action(action='start_alarm_scan', operator_id=operator_id,
+                        target_type='scan', target_id=scan.id)
+
+        try:
+            submit_task(cls._run_scan, kind=_TASK_KIND, dedup_key=account_en_name,
+                        fn_kwargs={"scan_id": scan.id, "config": _cfg},
+                        on_crash=lambda: cls._mark_crashed(scan.id))
+        except TaskAlreadyRunning:
+            scan.status = 'failed'
+            scan.error = 'superseded by a concurrent submission'
+            scan.finished_at = _utcnow()
+            db.session.commit()
+            raise ConflictError("A scan task is already running for this account")
+        return ScanResponse(**ScanDAO.serialize(scan))
+
+    # ------------------------------------------------------------------
+    # 任务线程入口
+    # ------------------------------------------------------------------
+    @classmethod
+    def _run_scan(cls, scan_id: int, config: Dict[str, Any]) -> None:
+        scan = ScanDAO.get_by_id(scan_id)
+        if scan is None or scan.status != 'pending':
+            return
+        try:
+            scan.status = 'running'
+            scan.started_at = _utcnow()
+            scan.phase = 'compute'
+            scan.progress = 10
+            db.session.commit()
+
+            if cls._cancelled(scan):
+                cls._finish(scan, 'failed', error='cancelled by user')
+                return
+
+            candidates, total_filtered = ScanCandidateDAO.select_candidates(
+                scan.account_en_name, config,
+                json.loads(scan.scope_json) if scan.scope_json else {},
+                require_rule_enabled=bool(config.get("require_rule_enabled")))
+            non_instance = ScanCandidateDAO.list_non_instance_associations(
+                scan.account_en_name,
+                require_rule_enabled=bool(config.get("require_rule_enabled")))
+            ns_maps = NsTypeMapDAO.list_maps(scan.provider)
+            scope_counts = AlarmRuleResourceDAO.count_by_scope(scan.account_en_name)
+            scan.progress = 40
+            db.session.commit()
+
+            evaluation = cls._evaluate_candidates(
+                candidates, non_instance,
+                [(m.namespace, m.resource_type_pattern) for m in ns_maps],
+                config)
+
+            uncovered = evaluation["uncovered"]
+            suspected = evaluation["suspected"]
+            stats = {
+                "total_filtered": total_filtered,
+                "covered_instance": total_filtered - len(candidates),
+                "covered_all": evaluation["covered_all"],
+                "whitelisted": evaluation["whitelisted"],
+                "uncovered": len(uncovered),
+                "suspected_covered": len(suspected),
+                "parse_error_rows": scope_counts.get("PARSE_ERROR", 0),
+                "uncovered_by_type": dict(Counter(
+                    r.get("resource_type") or "(unknown)" for r in uncovered)),
+                "suspected_by_type": dict(Counter(
+                    r.get("resource_type") or "(unknown)" for r in suspected)),
+            }
+
+            if cls._cancelled(scan):
+                cls._finish(scan, 'failed', error='cancelled by user')
+                return
+
+            scan.phase = 'persist'
+            scan.progress = 60
+            db.session.commit()
+
+            ScanFindingDAO.bulk_insert(scan.id, uncovered + suspected)
+            scan.stats_json = json.dumps(stats, ensure_ascii=False)
+
+            warning = None
+            if stats["parse_error_rows"]:
+                warning = (f"{stats['parse_error_rows']} association row(s) with "
+                           f"scope=PARSE_ERROR were excluded from coverage judgement")
+            cls._finish(scan, 'success', warning=warning)
+            logger.info("scan #%s finished: %s", scan.id, stats)
+        except Exception as exc:  # noqa: BLE001 —— 任务线程必须全兜底
+            db.session.rollback()
+            logger.exception("scan #%s failed", scan_id)
+            scan = ScanDAO.get_by_id(scan_id)
+            if scan is not None:
+                cls._finish(scan, 'failed', error=f"{type(exc).__name__}: {exc}")
+
+    # ------------------------------------------------------------------
+    # L4 判定纯函数（单测直接覆盖，见 tests/test_alarm_scan.py）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _evaluate_candidates(candidates: List[Dict[str, Any]],
+                             non_instance_rules: List[Dict[str, Any]],
+                             ns_map: List[Tuple[str, str]],
+                             config: Dict[str, Any]) -> Dict[str, Any]:
+        """对 SQL 候选集（已排除 INSTANCE 覆盖）应用剩余 scope 语义。
+
+        Args:
+            candidates: [{resource_id, resource_name, resource_type, region}]
+            non_instance_rules: ALL/TAG/GROUP 关联行
+                [{alarm_id, scope, namespace, policy_regions, tag_key, tag_value,
+                  instance_group_id}]
+            ns_map: [(namespace, like_pattern)]（alarm_ns_type_maps 表）
+            config: profile 配置 dict
+
+        Returns:
+            {'uncovered': [finding 行], 'suspected': [finding 行],
+             'covered_all': int, 'whitelisted': int}
+
+        判定顺序（每资源）：白名单（视为已监控）→ ALL 覆盖 → TAG/GROUP 疑似
+        覆盖 → UNCOVERED。ALL/TAG/GROUP 均需 Namespace↔类型映射命中；映射
+        缺失时保守判 UNCOVERED（宁可多报不可漏报，运维经管理接口补映射）。
+        腾讯 ALL/TAG 行带 policy_regions（策略覆盖地域数组）时，还要求资源
+        region 在数组内；policy_regions 为空视为不限地域。
+        """
+        whitelist = list(config.get("resource_ids_treated_as_monitored") or [])
+        exact_ids = {p for p in whitelist if not any(c in p for c in "*?[")}
+        glob_patterns = [p for p in whitelist if p not in exact_ids]
+
+        patterns_by_ns: Dict[str, List[str]] = {}
+        for namespace, like_pattern in ns_map:
+            patterns_by_ns.setdefault(namespace, []).append(
+                _like_pattern_to_fnmatch(like_pattern))
+
+        all_rules = [r for r in non_instance_rules if r.get("scope") == "ALL"]
+        suspect_rules = [r for r in non_instance_rules if r.get("scope") in ("TAG", "GROUP")]
+
+        def _matching_rules(rules, resource_type, region):
+            if not resource_type:
+                return []
+            matched = []
+            for r in rules:
+                patterns = patterns_by_ns.get(r.get("namespace") or "")
+                if not patterns:
+                    continue
+                if not any(fnmatch.fnmatchcase(resource_type, p) for p in patterns):
+                    continue
+                policy_regions = r.get("policy_regions")
+                if policy_regions and region not in policy_regions:
+                    continue
+                matched.append(r)
+            return matched
+
+        uncovered: List[Dict[str, Any]] = []
+        suspected: List[Dict[str, Any]] = []
+        covered_all = whitelisted = 0
+
+        for cand in candidates:
+            rid = cand["resource_id"]
+            if rid in exact_ids or any(fnmatch.fnmatchcase(rid, p) for p in glob_patterns):
+                whitelisted += 1
+                continue
+            rtype = cand.get("resource_type")
+            region = cand.get("region")
+            if _matching_rules(all_rules, rtype, region):
+                covered_all += 1
+                continue
+            hits = _matching_rules(suspect_rules, rtype, region)
+            base = {
+                "resource_id": rid,
+                "resource_name": cand.get("resource_name"),
+                "resource_type": rtype,
+                "region": region,
+            }
+            if hits:
+                suspected.append({
+                    **base,
+                    "finding_type": FINDING_SUSPECTED,
+                    "suspect_reason": [{
+                        "alarm_id": h.get("alarm_id"),
+                        "scope": h.get("scope"),
+                        "tag_key": h.get("tag_key"),
+                        "tag_value": h.get("tag_value"),
+                        "instance_group_id": h.get("instance_group_id"),
+                    } for h in hits],
+                })
+            else:
+                uncovered.append({**base, "finding_type": FINDING_UNCOVERED,
+                                  "suspect_reason": None})
+
+        return {"uncovered": uncovered, "suspected": suspected,
+                "covered_all": covered_all, "whitelisted": whitelisted}
+
+    @classmethod
+    def _cancelled(cls, scan: Scan) -> bool:
+        db.session.refresh(scan)
+        return bool(scan.cancel_requested)
+
+    @classmethod
+    def _finish(cls, scan: Scan, status: str, error: Optional[str] = None,
+                warning: Optional[str] = None) -> None:
+        scan.status = status
+        scan.progress = 100
+        scan.phase = None
+        if error:
+            scan.error = error[:_ERROR_TEXT_LIMIT]
+        if warning:
+            scan.warning = warning[:_WARNING_TEXT_LIMIT]
+        scan.finished_at = _utcnow()
+        db.session.commit()
+
+    @classmethod
+    def _mark_crashed(cls, scan_id: int) -> None:
+        try:
+            scan = ScanDAO.get_by_id(scan_id)
+            if scan is not None and scan.status in ('pending', 'running'):
+                scan.status = 'failed'
+                scan.error = 'task thread crashed unexpectedly; see server log'
+                scan.finished_at = _utcnow()
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception("failed to mark crashed scan #%s", scan_id)
+
+    # ------------------------------------------------------------------
+    # 查询与取消（请求线程）
+    # ------------------------------------------------------------------
+    @classmethod
+    def list_scans(cls, account_en_name: Optional[str], page: int,
+                   per_page: int) -> Tuple[List[ScanResponse], int]:
+        scans, total = ScanDAO.list_scans(account_en_name=account_en_name,
+                                          page=page, per_page=per_page)
+        return [ScanResponse(**ScanDAO.serialize(s)) for s in scans], total
+
+    @classmethod
+    def get_scan(cls, scan_id: int) -> ScanResponse:
+        scan = ScanDAO.get_by_id(scan_id)
+        if not scan:
+            raise ResourceNotFoundError("Scan", scan_id)
+        return ScanResponse(**ScanDAO.serialize(scan))
+
+    @classmethod
+    def cancel_scan(cls, scan_id: int, operator_id: Optional[int]) -> ScanResponse:
+        scan = ScanDAO.get_by_id(scan_id)
+        if not scan:
+            raise ResourceNotFoundError("Scan", scan_id)
+        if scan.status not in ('pending', 'running'):
+            raise ConflictError(f"task already finished with status '{scan.status}'")
+        scan.cancel_requested = True
+        db.session.commit()
+        log_user_action(action='cancel_alarm_scan', operator_id=operator_id,
+                        target_type='scan', target_id=scan.id)
+        return ScanResponse(**ScanDAO.serialize(scan))
+
+    @classmethod
+    def list_findings(cls, scan_id: int, *, finding_type: Optional[str],
+                      resource_type: Optional[str], region: Optional[str],
+                      keyword: Optional[str], page: int,
+                      per_page: int) -> Tuple[List[ScanFindingResponse], int]:
+        scan = ScanDAO.get_by_id(scan_id)
+        if not scan:
+            raise ResourceNotFoundError("Scan", scan_id)
+        findings, total = ScanFindingDAO.list_findings(
+            scan_id, finding_type=finding_type, resource_type=resource_type,
+            region=region, keyword=keyword, page=page, per_page=per_page)
+        return [ScanFindingResponse(**ScanFindingDAO.serialize(f)) for f in findings], total
+
+    # ------------------------------------------------------------------
+    # Namespace↔类型映射管理（admin）
+    # ------------------------------------------------------------------
+    @classmethod
+    def list_ns_maps(cls, provider: Optional[str]) -> List[NsTypeMapResponse]:
+        return [NsTypeMapResponse(**NsTypeMapDAO.serialize(m))
+                for m in NsTypeMapDAO.list_maps(provider)]
+
+    @classmethod
+    def create_ns_map(cls, req: NsTypeMapCreateRequest,
+                      operator_id: Optional[int]) -> NsTypeMapResponse:
+        if NsTypeMapDAO.get_by_key(req.provider, req.namespace, req.resource_type_pattern):
+            raise ConflictError("this (provider, namespace, pattern) mapping already exists")
+        entry = NsTypeMapDAO.create(req.provider, req.namespace,
+                                    req.resource_type_pattern, req.note)
+        db.session.commit()
+        log_user_action(action='create_ns_type_map', operator_id=operator_id,
+                        target_type='alarm_ns_type_map', target_id=entry.id)
+        return NsTypeMapResponse(**NsTypeMapDAO.serialize(entry))
+
+    @classmethod
+    def update_ns_map(cls, map_id: int, req: NsTypeMapUpdateRequest,
+                      operator_id: Optional[int]) -> NsTypeMapResponse:
+        entry = NsTypeMapDAO.get_by_id(map_id)
+        if not entry:
+            raise ResourceNotFoundError("AlarmNsTypeMap", map_id)
+        if req.namespace is not None:
+            entry.namespace = req.namespace
+        if req.resource_type_pattern is not None:
+            entry.resource_type_pattern = req.resource_type_pattern
+        if req.note is not None:
+            entry.note = req.note
+        duplicate = NsTypeMapDAO.get_by_key(entry.provider, entry.namespace,
+                                            entry.resource_type_pattern)
+        if duplicate and duplicate.id != entry.id:
+            raise ConflictError("this (provider, namespace, pattern) mapping already exists")
+        db.session.commit()
+        log_user_action(action='update_ns_type_map', operator_id=operator_id,
+                        target_type='alarm_ns_type_map', target_id=entry.id)
+        return NsTypeMapResponse(**NsTypeMapDAO.serialize(entry))
+
+    @classmethod
+    def delete_ns_map(cls, map_id: int, operator_id: Optional[int]) -> None:
+        entry = NsTypeMapDAO.get_by_id(map_id)
+        if not entry:
+            raise ResourceNotFoundError("AlarmNsTypeMap", map_id)
+        NsTypeMapDAO.delete(entry)
+        db.session.commit()
+        log_user_action(action='delete_ns_type_map', operator_id=operator_id,
+                        target_type='alarm_ns_type_map', target_id=map_id)

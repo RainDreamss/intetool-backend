@@ -1,0 +1,186 @@
+# app/routes/alarm_scan.py
+"""告警扫描接口：/api/scans（扫描任务与结果）、/api/scan-profiles（过滤配置
+CRUD）、/api/alarm-ns-type-map（Namespace↔资源类型映射元数据管理）。
+
+单蓝图挂三组前缀（url_prefix='/api'，沿用 user.py 先例）。
+事务边界说明同 cloud_resource 路由：start/cancel 的 commit 由 service 显式
+控制（后台线程启动前必须先落库任务行）。
+"""
+from flask import Blueprint, request
+
+from app.exceptions import ValidationError
+from app.schemas.alarm_scan_schema import (FindingListQuery,
+                                           NsTypeMapCreateRequest,
+                                           NsTypeMapUpdateRequest,
+                                           ScanListQuery, ScanProfileListQuery,
+                                           ScanProfileCreateRequest,
+                                           ScanProfileUpdateRequest,
+                                           ScanStartRequest)
+from app.services.alarm_scan_service import AlarmScanService
+from app.services.auth_service import require_auth, require_role
+from app.utils.api_response import api_response, api_response_pagination
+
+bp = Blueprint('alarm_scan', __name__, url_prefix='/api')
+
+
+# ---------------------------------------------------------------------------
+# 扫描任务与结果
+# ---------------------------------------------------------------------------
+
+@bp.route('/scans', methods=['POST'])
+@require_auth
+@require_role(['admin', 'oper'])
+def start_scan():
+    """发起扫描（后台任务，202 返回任务行；前置：账号已有可用的资产与规则同步）。"""
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = ScanStartRequest(**data)
+    current = request.current_user
+    scan = AlarmScanService.start_scan(
+        account_en_name=req.account,
+        operator_id=current['id'],
+        profile_id=req.profile_id,
+        scope=req.scope,
+    )
+    return api_response(status=202, data=scan.model_dump(mode="json"))
+
+
+@bp.route('/scans', methods=['GET'])
+@require_auth
+def list_scans():
+    query = ScanListQuery(**request.args)
+    items, total = AlarmScanService.list_scans(
+        account_en_name=query.account, page=query.page, per_page=query.per_page)
+    return api_response_pagination(items=items, total=total,
+                                   page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scans/<int:scan_id>', methods=['GET'])
+@require_auth
+def get_scan(scan_id):
+    scan = AlarmScanService.get_scan(scan_id)
+    return api_response(data=scan.model_dump(mode="json"))
+
+
+@bp.route('/scans/<int:scan_id>/cancel', methods=['POST'])
+@require_auth
+@require_role(['admin', 'oper'])
+def cancel_scan(scan_id):
+    current = request.current_user
+    scan = AlarmScanService.cancel_scan(scan_id, operator_id=current['id'])
+    return api_response(data=scan.model_dump(mode="json"))
+
+
+@bp.route('/scans/<int:scan_id>/findings', methods=['GET'])
+@require_auth
+def list_findings(scan_id):
+    query = FindingListQuery(**request.args)
+    items, total = AlarmScanService.list_findings(
+        scan_id,
+        finding_type=query.finding_type,
+        resource_type=query.resource_type,
+        region=query.region,
+        keyword=query.keyword,
+        page=query.page,
+        per_page=query.per_page,
+    )
+    return api_response_pagination(items=items, total=total,
+                                   page=query.page, per_page=query.per_page)
+
+
+# ---------------------------------------------------------------------------
+# 扫描 profile
+# ---------------------------------------------------------------------------
+
+@bp.route('/scan-profiles', methods=['GET'])
+@require_auth
+def list_profiles():
+    query = ScanProfileListQuery(**request.args)
+    items, total = AlarmScanService.list_profiles(
+        provider=query.provider, account_en_name=query.account,
+        page=query.page, per_page=query.per_page)
+    return api_response_pagination(items=items, total=total,
+                                   page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scan-profiles', methods=['POST'])
+@require_auth
+@require_role(['admin'])
+def create_profile():
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = ScanProfileCreateRequest(**data)
+    current = request.current_user
+    profile = AlarmScanService.create_profile(req, operator_id=current['id'])
+    return api_response(status=201, data=profile.model_dump(mode="json"))
+
+
+@bp.route('/scan-profiles/<int:profile_id>', methods=['PUT'])
+@require_auth
+@require_role(['admin'])
+def update_profile(profile_id):
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = ScanProfileUpdateRequest(**data)
+    current = request.current_user
+    profile = AlarmScanService.update_profile(profile_id, req, operator_id=current['id'])
+    return api_response(data=profile.model_dump(mode="json"))
+
+
+@bp.route('/scan-profiles/<int:profile_id>', methods=['DELETE'])
+@require_auth
+@require_role(['admin'])
+def delete_profile(profile_id):
+    current = request.current_user
+    AlarmScanService.delete_profile(profile_id, operator_id=current['id'])
+    return api_response(message="Deleted")
+
+
+# ---------------------------------------------------------------------------
+# Namespace↔资源类型映射元数据
+# ---------------------------------------------------------------------------
+
+@bp.route('/alarm-ns-type-map', methods=['GET'])
+@require_auth
+def list_ns_maps():
+    provider = request.args.get('provider')
+    items = AlarmScanService.list_ns_maps(provider)
+    return api_response(data={"items": [m.model_dump(mode="json") for m in items]})
+
+
+@bp.route('/alarm-ns-type-map', methods=['POST'])
+@require_auth
+@require_role(['admin'])
+def create_ns_map():
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = NsTypeMapCreateRequest(**data)
+    current = request.current_user
+    entry = AlarmScanService.create_ns_map(req, operator_id=current['id'])
+    return api_response(status=201, data=entry.model_dump(mode="json"))
+
+
+@bp.route('/alarm-ns-type-map/<int:map_id>', methods=['PUT'])
+@require_auth
+@require_role(['admin'])
+def update_ns_map(map_id):
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = NsTypeMapUpdateRequest(**data)
+    current = request.current_user
+    entry = AlarmScanService.update_ns_map(map_id, req, operator_id=current['id'])
+    return api_response(data=entry.model_dump(mode="json"))
+
+
+@bp.route('/alarm-ns-type-map/<int:map_id>', methods=['DELETE'])
+@require_auth
+@require_role(['admin'])
+def delete_ns_map(map_id):
+    current = request.current_user
+    AlarmScanService.delete_ns_map(map_id, operator_id=current['id'])
+    return api_response(message="Deleted")

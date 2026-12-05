@@ -19,6 +19,7 @@
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
 | [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
 | [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（当前支持阿里云）🆕 |
+| [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射 🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
@@ -105,6 +106,23 @@
 | GET | `/api/alarm-rules/syncs/<sync_id>` | 🔑（全角色） | 同步任务详情（轮询端点，含 scope_counts/warning） |
 | POST | `/api/alarm-rules/syncs/<sync_id>/cancel` | 🔑（admin/oper） | 协作式取消同步 |
 | GET | `/api/alarm-rules` | 🔑（全角色） | 规则分页（namespace/keyword/enabled 筛选） |
+
+### alarm_scan（告警扫描，详见 alarm_scan_api.md）🆕
+| Method | URL | 鉴权 | 说明 |
+|--------|-----|------|------|
+| POST | `/api/scans` | 🔑（admin/oper） | 发起扫描（后台任务，202；前置：账号已有可用资产+规则同步） |
+| GET | `/api/scans` | 🔑（全角色） | 扫描历史列表 |
+| GET | `/api/scans/<scan_id>` | 🔑（全角色） | 扫描详情（轮询端点，含 stats 统计） |
+| POST | `/api/scans/<scan_id>/cancel` | 🔑（admin/oper） | 协作式取消 |
+| GET | `/api/scans/<scan_id>/findings` | 🔑（全角色） | 结果明细分页（finding_type/type/region/keyword 筛选） |
+| GET | `/api/scan-profiles` | 🔑（全角色） | profile 列表 |
+| POST | `/api/scan-profiles` | 🔑（admin） | 创建 profile |
+| PUT | `/api/scan-profiles/<id>` | 🔑（admin） | 更新 profile |
+| DELETE | `/api/scan-profiles/<id>` | 🔑（admin） | 删除 profile |
+| GET | `/api/alarm-ns-type-map` | 🔑（全角色） | Namespace↔类型映射列表 |
+| POST | `/api/alarm-ns-type-map` | 🔑（admin） | 新增映射 |
+| PUT | `/api/alarm-ns-type-map/<id>` | 🔑（admin） | 修改映射 |
+| DELETE | `/api/alarm-ns-type-map/<id>` | 🔑（admin） | 删除映射 |
 
 ### oper-groups（运维组）
 | Method | URL | 鉴权 | 说明 |

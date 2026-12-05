@@ -1,0 +1,258 @@
+# 🎯 告警扫描 API 文档
+
+> 面向前端的接口文档，对应路由 `app/routes/alarm_scan.py`、服务层 `app/services/alarm_scan_service.py`。
+> 本模块回答"**哪些云资源没有配置告警规则**"：以资产清单（[cloud_resource_api.md](./cloud_resource_api.md)）
+> 与告警规则（[alarm_rule_api.md](./alarm_rule_api.md)）的最近成功同步为输入，
+> 按 profile 过滤后在库内做覆盖判定，产出 `UNCOVERED`（未配规则）与
+> `SUSPECTED_COVERED`（仅被标签/分组规则覆盖，疑似已覆盖）两类 finding。
+>
+> 三组端点：`/api/scans`（扫描任务与结果）、`/api/scan-profiles`（过滤配置）、
+> `/api/alarm-ns-type-map`（Namespace↔资源类型映射元数据）。
+
+---
+
+## 0. 通用约定
+
+| 项 | 说明 |
+|----|------|
+| **认证** | 🔑 全部接口需 Token；发起/取消扫描需 `admin`/`oper`；profile 与映射表写操作仅 `admin` |
+| **账号引用** | 云账号英文名 `account` |
+| **时间字段** | 带 `+00:00` 偏移的 ISO 8601 或 `null`（UTC） |
+| **任务模型** | 扫描为后台任务（通常秒级完成，万级资产也不阻塞请求），202 + 轮询，同资产模块 |
+
+### 扫描前置条件
+
+发起扫描前账号必须有：
+1. **最近一次可用资产同步**（success/partial）——否则 400，提示先 `POST /api/resources/sync`
+2. **最近一次成功规则同步**（success）——否则 400，提示先 `POST /api/alarm-rules/sync`
+
+扫描绑定这两个 sync_id（响应中回显），结果 finding 行**复制**资源字段——即使
+资产后续刷新，历史扫描结果依然可复现（但不支持对旧基线重算）。
+
+### 判定语义（scope）
+
+资源被判定为"已覆盖"的层级（依次）：
+
+| 判定 | 依据 | 结果 |
+|------|------|------|
+| profile 过滤 | 类型黑/白名单、地域、状态、名称前缀、标签子串、ID 排除、全局规则覆盖类型 | 不参与扫描 |
+| 白名单 | `resource_ids_treated_as_monitored`（支持 `*`/`?` 通配） | 视为已监控，不进 finding |
+| INSTANCE 覆盖 | 关联展开表中 scope=INSTANCE 且 resource_id 精确匹配 | 已覆盖，不进 finding |
+| ALL 覆盖 | scope=ALL 规则的 Namespace 经映射表命中资源类型（带地域数组时还需资源地域在数组内） | 已覆盖，不进 finding |
+| TAG/GROUP | 同上匹配逻辑命中 | **SUSPECTED_COVERED**（单独分组，附命中规则） |
+| 都不命中 | — | **UNCOVERED** |
+
+- `PARSE_ERROR` 关联行不参与覆盖判定（安全侧），数量在 `stats.parse_error_rows` 与任务 `warning` 提示。
+- Namespace↔类型映射缺失时保守判 UNCOVERED（宁多报不漏报）；运维经映射表接口补充后重扫即可。
+- `require_rule_enabled=true` 时只认**启用状态**规则的覆盖（默认 false，与老脚本行为一致）。
+
+---
+
+## 1. 发起扫描
+
+- **URL**：`/api/scans`
+- **Method**：`POST`
+- **角色**：`admin` / `oper`
+- **成功状态码**：`202 Accepted`
+
+### 请求参数（JSON body）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `account` | string | ✅ | 云账号 en_name |
+| `profile_id` | int | ❌ | 显式指定过滤配置；缺省自动解析：账号级 active（按 id 最早）→ 云级默认 → 空配置（无过滤） |
+| `scope` | object | ❌ | 扫描范围，缺省 `{mode: "all"}`，见下 |
+
+**scope 三种模式**：
+
+```jsonc
+{ "mode": "all" }                                    // 全量（profile 过滤后）
+{ "mode": "filtered",                                // 条件筛选（万级"全选筛选结果"用这个，存条件不存 id）
+  "resource_types": ["ACS::ECS::Instance"],          // 可选
+  "regions": ["cn-hangzhou"],                        // 可选
+  "keyword": "web" }                                 // 可选，id/名称模糊
+{ "mode": "selected",                                // 手动勾选（≤1000）
+  "resource_ids": ["i-bp1fake001", "i-bp1fake002"],
+  "excluded_resource_ids": ["i-bp1fake002"] }        // 可选例外项（跨页全选=filtered+例外）
+```
+
+### 响应 data（任务行）
+
+```json
+{
+  "id": 3,
+  "account_en_name": "aliyun-demo",
+  "provider": "aliyun",
+  "resource_sync_id": 12,
+  "alarm_sync_id": 5,
+  "profile_id": 1,
+  "scope": { "mode": "all" },
+  "status": "pending",
+  "phase": null,
+  "progress": 0,
+  "error": null,
+  "warning": null,
+  "cancel_requested": false,
+  "stats": null,
+  "created_by": 1,
+  "created_at": "2026-12-06T12:00:00+00:00",
+  "started_at": null,
+  "finished_at": null
+}
+```
+
+---
+
+## 2. 扫描任务详情 / 历史 / 取消
+
+- `GET /api/scans?account=&page=&per_page=` —— 历史列表（分页外壳）
+- `GET /api/scans/<scan_id>` —— 详情（轮询端点；`phase`: compute/persist）
+- `POST /api/scans/<scan_id>/cancel` —— 协作式取消（admin/oper）
+
+完成后 `stats` 结构（**一律 distinct 资源计数**，口径守恒：
+`total_filtered = covered_instance + covered_all + whitelisted + uncovered + suspected_covered`）：
+
+```json
+{
+  "total_filtered": 17,
+  "covered_instance": 5,
+  "covered_all": 2,
+  "whitelisted": 0,
+  "uncovered": 9,
+  "suspected_covered": 1,
+  "parse_error_rows": 0,
+  "uncovered_by_type": { "ACS::ECS::Instance": 4, "ACS::ECS::Disk": 5 },
+  "suspected_by_type": { "ACS::ECS::Instance": 1 }
+}
+```
+
+`warning` 非空时（如 PARSE_ERROR 行提示）前端应以警示条展示。
+
+---
+
+## 3. 扫描结果明细
+
+- **URL**：`/api/scans/<scan_id>/findings`
+- **Method**：`GET`
+- **角色**：全角色
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `finding_type` | string | `UNCOVERED` / `SUSPECTED_COVERED`，缺省全部 |
+| `resource_type` / `region` | string | 精确过滤（分组视图数据源即 stats.*_by_type） |
+| `keyword` | string | resource_id / resource_name 模糊 |
+| `page` / `per_page` | int | 分页 |
+
+finding 行字段：
+
+```json
+{
+  "id": 101,
+  "scan_id": 3,
+  "resource_id": "i-bp1fake001",
+  "resource_name": "web-server-example",
+  "resource_type": "ACS::ECS::Instance",
+  "region": "cn-hangzhou",
+  "finding_type": "SUSPECTED_COVERED",
+  "suspect_reason": [
+    { "alarm_id": "alertRuleFake0001", "scope": "TAG",
+      "tag_key": "env", "tag_value": "prod", "instance_group_id": null }
+  ]
+}
+```
+
+`suspect_reason` 仅 SUSPECTED_COVERED 有值（命中的 TAG/GROUP 规则列表）。
+
+---
+
+## 4. 扫描 profile（过滤配置）
+
+老脚本硬编码业务过滤规则的平台化：per 云 + 账号的 JSON 配置。
+
+- `GET /api/scan-profiles?provider=&account=&page=&per_page=` —— 列表（全角色）
+- `POST /api/scan-profiles` —— 创建（admin，201）
+- `PUT /api/scan-profiles/<id>` —— 更新 name/config/is_active（admin；config 整体替换）
+- `DELETE /api/scan-profiles/<id>` —— 删除（admin）
+
+### 创建请求
+
+```json
+{
+  "name": "prod-aliyun-default",
+  "provider": "aliyun",
+  "account_en_name": "aliyun-demo",     // 省略 = 云级默认 profile
+  "is_active": true,
+  "config": { }
+}
+```
+
+`provider` 限 `aliyun / huaweicloud / tencentcloud / volcengine`；指定
+`account_en_name` 时校验账号存在且 provider 一致。同 (provider, account, name)
+重名返回 409。
+
+### config 结构（全部可选，默认即"无过滤全量扫"）
+
+| 字段 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `resource_type_mode` | string | `exclude` | `exclude`=黑名单（新类型自动纳入扫描）/ `include`=白名单 |
+| `resource_types` | string[] | [] | 类型黑/白名单（如 `ACS::ECS::Instance`、华为 `vpc.vpcs`） |
+| `regions_excluded` | string[] | [] | 排除地域（如华为 `cn-south-4` 不支持云监控） |
+| `tag_substrings_excluded` | string[] | [] | 标签子串排除（如容器动态资源 `CCE-Dynamic-Provisioning-Node`） |
+| `status_excluded` | string[] | [] | 云原生状态排除（如华为 `Processing`） |
+| `resource_ids_excluded` | string[] | [] | ID 黑名单（人工确认无需告警） |
+| `resource_ids_treated_as_monitored` | string[] | [] | "视为已监控"白名单，支持 `*`/`?` 通配（如 `ark-auto-*`） |
+| `name_prefixes_excluded` | string[] | [] | 名称前缀排除（如弹性伸缩频繁的 `worker-` 前缀） |
+| `types_covered_by_global_rules` | string[] | [] | 全局规则覆盖的类型（火山老脚本"临时黑名单"语义），恒排除 |
+| `require_rule_enabled` | bool | false | true=只认启用规则的覆盖；false=禁用规则也算（老脚本行为） |
+| `show_limit_per_type` | int | 20 | 每类型展示截断（预留推送/汇总用） |
+
+> 标签子串与名称前缀匹配为大小写不敏感的 LIKE 语义（SQLite/MySQL 行为一致）。
+
+---
+
+## 5. Namespace↔资源类型映射元数据
+
+ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::ECS::%`、
+腾讯 `QCE.CVM` ↔ `qcs::cvm::%`、华为 `SYS.ECS` ↔ `ecs.%`）。启动时自动灌入
+内置种子（幂等，不覆盖修改）；新资源类型上线时 admin 可自助补充。
+
+- `GET /api/alarm-ns-type-map?provider=` —— 列表（全角色，不分页）
+- `POST /api/alarm-ns-type-map` —— 新增（admin，201；同三元组重复 409）
+- `PUT /api/alarm-ns-type-map/<id>` —— 修改（admin）
+- `DELETE /api/alarm-ns-type-map/<id>` —— 删除（admin）
+
+```json
+{
+  "provider": "aliyun",
+  "namespace": "acs_ecs_dashboard",
+  "resource_type_pattern": "ACS::ECS::%",
+  "note": "ECS 命名空间（含实例/磁盘等 ECS:: 前缀类型）"
+}
+```
+
+`resource_type_pattern` 用 SQL LIKE 通配（`%` 任意串、`_` 单字符）。
+**映射宁缺勿错**：缺失只导致多报 UNCOVERED（可补），错误映射会漏报。
+
+---
+
+## 6. 错误码
+
+| HTTP 状态 | `code` | 触发场景 |
+|-----------|--------|----------|
+| 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids |
+| 401 / 403 | `Missing_Token` / `Insufficient_Permissions` | 未登录 / 角色不足 |
+| 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射不存在 |
+| 409 | `Conflict` | 同账号已有扫描在跑；profile/映射重名；取消已结束任务 |
+
+---
+
+## 7. 前端交互建议
+
+1. 扫描页流程：选账号 → 校验前置（summary 有可用同步）→ 选范围（全部/筛选/勾选）
+   与 profile → `POST /scans` → 轮询至终态 → 渲染 stats 概览卡片 +
+   `uncovered_by_type` 分组列表（每组默认展示前 N 条，全量走 findings 分页）。
+2. SUSPECTED_COVERED 单独 Tab/分组展示，附 suspect_reason（TAG/GROUP 命中详情），
+   提示"疑似已覆盖，需人工确认"。
+3. `warning` 非空展示警示条；profile 管理页提供 config 表单化编辑
+   （各数组字段标签选择器化，通配白名单支持批量粘贴）。
+4. 导出（Excel）为下一期接口，届时在本页加导出按钮。
