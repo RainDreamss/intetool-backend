@@ -1,0 +1,169 @@
+"""cid_data_service 归一化纯逻辑测试（零 mock、零网络，tests/unit 层首批用例）。
+
+覆盖 CID v2.1.0 契约调研确认的关键坑：
+- ID 字段 float64 退化（腾讯 int+null 共存）不得产出 "123.0"
+- NaN / pd.NA / NaT 判空（pd.NA != pd.NA 返回 pd.NA，bool() 抛错的陷阱）
+- 阿里 Tea to_map 省略 None 键 → 列漂移，缺键必须归一为 None
+- tags 两种键名风格（key/Key）归一
+- 时间多形态解析（ISO+Z / 偏移 / epoch 秒与毫秒 / 垃圾值）
+"""
+import math
+from datetime import datetime
+
+import pandas as pd
+import pytest
+
+from app.services.cid_data_service import (
+    _aliyun_normalize_resource,
+    _clean,
+    _counts_df_to_rows,
+    _id_str,
+    _is_null,
+    _normalize_tags,
+    _parse_cloud_datetime,
+)
+
+
+class TestIsNull:
+    @pytest.mark.parametrize("v", [None, float('nan'), pd.NA, pd.NaT])
+    def test_null_likes(self, v):
+        assert _is_null(v) is True
+
+    @pytest.mark.parametrize("v", [0, '', False, 1.5, 'x', [], {}])
+    def test_non_null(self, v):
+        assert _is_null(v) is False
+
+    def test_containers_with_nan_inside_are_not_null(self):
+        # pd.isna 对容器返回数组，bool 化抛错 → 必须视为非空而不是异常
+        assert _is_null({'a': float('nan')}) is False
+        assert _is_null([float('nan')]) is False
+
+
+class TestIdStr:
+    def test_float_degradation_loses_dot_zero(self):
+        # 腾讯 int 列与 null 共存退化 float64：12345.0 必须归一为 "12345"
+        assert _id_str(12345.0) == '12345'
+
+    def test_nan_and_none(self):
+        assert _id_str(float('nan')) is None
+        assert _id_str(None) is None
+        assert _id_str(pd.NA) is None
+
+    def test_str_strip_and_empty(self):
+        assert _id_str('  i-fake001 ') == 'i-fake001'
+        assert _id_str('   ') is None
+
+    def test_int_passthrough(self):
+        assert _id_str(42) == '42'
+
+    def test_non_float_number_untouched(self):
+        assert _id_str(3.14) == '3.14'
+        assert not math.isnan(3.14)
+
+
+class TestClean:
+    def test_nan_to_none(self):
+        assert _clean(float('nan')) is None
+        assert _clean(pd.NA) is None
+
+    def test_values_passthrough(self):
+        assert _clean('x') == 'x'
+        assert _clean(0) == 0
+
+
+class TestNormalizeTags:
+    def test_lower_keys(self):
+        assert _normalize_tags([{'key': 'env', 'value': 'prod'}]) == \
+            [{'key': 'env', 'value': 'prod'}]
+
+    def test_pascal_keys(self):
+        assert _normalize_tags([{'Key': 'env', 'Value': 'prod'}]) == \
+            [{'key': 'env', 'value': 'prod'}]
+
+    def test_null_value_becomes_empty_str(self):
+        assert _normalize_tags([{'Key': 'env', 'Value': None}]) == \
+            [{'key': 'env', 'value': ''}]
+
+    @pytest.mark.parametrize("raw", [None, float('nan'), pd.NA, 'not-a-list', 42])
+    def test_junk_input_gives_empty_list(self, raw):
+        assert _normalize_tags(raw) == []
+
+    def test_items_without_key_skipped(self):
+        assert _normalize_tags([{'Value': 'v'}, 'junk', {'key': 'k'}]) == \
+            [{'key': 'k', 'value': ''}]
+
+
+class TestParseCloudDatetime:
+    def test_iso_with_z(self):
+        assert _parse_cloud_datetime('2026-01-02T03:04:05Z') == datetime(2026, 1, 2, 3, 4, 5)
+
+    def test_iso_with_offset_converted_to_utc(self):
+        assert _parse_cloud_datetime('2026-01-02T11:04:05+08:00') == datetime(2026, 1, 2, 3, 4, 5)
+
+    def test_space_separated(self):
+        assert _parse_cloud_datetime('2026-01-02 03:04:05') == datetime(2026, 1, 2, 3, 4, 5)
+
+    def test_epoch_seconds_and_millis(self):
+        assert _parse_cloud_datetime(1767322800) == datetime(2026, 1, 2, 3, 0)
+        assert _parse_cloud_datetime(1767322800000) == datetime(2026, 1, 2, 3, 0)
+
+    @pytest.mark.parametrize("v", [None, float('nan'), '', 'not-a-date', '2026-13-45', object()])
+    def test_unparsable_gives_none(self, v):
+        assert _parse_cloud_datetime(v) is None
+
+
+class TestAliyunNormalizeResource:
+    def test_full_record(self):
+        row = _aliyun_normalize_resource({
+            'ResourceId': 'i-fake001',
+            'ResourceName': 'web-01',
+            'ResourceType': 'ACS::ECS::Instance',
+            'RegionId': 'cn-hangzhou',
+            'ZoneId': 'cn-hangzhou-a',
+            'CreateTime': '2026-01-02T03:04:05Z',
+            'Tags': [{'Key': 'env', 'Value': 'prod'}],
+            'AccountId': '1234567890fake',
+        })
+        assert row['resource_id'] == 'i-fake001'
+        assert row['resource_name'] == 'web-01'
+        assert row['resource_type'] == 'ACS::ECS::Instance'
+        assert row['region'] == 'cn-hangzhou'
+        assert row['zone'] == 'cn-hangzhou-a'
+        assert row['created_at_resource'] == datetime(2026, 1, 2, 3, 4, 5)
+        assert row['tags'] == [{'key': 'env', 'value': 'prod'}]
+        assert row['raw']['AccountId'] == '1234567890fake'   # 原文保留在 raw
+
+    def test_missing_keys_become_none(self):
+        # Tea to_map 省略 None 键 → 列漂移：任何键都可能不存在
+        row = _aliyun_normalize_resource({'ResourceId': 'i-fake002'})
+        assert row['resource_name'] is None
+        assert row['region'] is None
+        assert row['created_at_resource'] is None
+        assert row['tags'] == []
+
+    def test_nan_values_become_none(self):
+        row = _aliyun_normalize_resource({
+            'ResourceId': 'i-fake003',
+            'ResourceName': float('nan'),
+            'Tags': float('nan'),
+        })
+        assert row['resource_name'] is None
+        assert row['tags'] == []
+
+
+class TestCountsDfToRows:
+    def test_normal_df(self):
+        df = pd.DataFrame({'count': [3, 1], 'group_name': ['ACS::ECS::Instance', 'ACS::OSS::Bucket']})
+        assert _counts_df_to_rows(df) == [
+            {'group_name': 'ACS::ECS::Instance', 'count': 3},
+            {'group_name': 'ACS::OSS::Bucket', 'count': 1},
+        ]
+
+    def test_nan_group_name_kept_as_none(self):
+        # 腾讯客户端聚合 dropna=False：group_name 可能为 NaN 组
+        df = pd.DataFrame({'count': [2], 'group_name': [float('nan')]})
+        assert _counts_df_to_rows(df) == [{'group_name': None, 'count': 2}]
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _counts_df_to_rows(df) == []

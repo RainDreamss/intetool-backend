@@ -1,0 +1,284 @@
+# app/services/cloud_resource_service.py
+"""云资产清单 service：刷新同步（后台任务）+ 查询。
+
+事务与线程模型：
+- start_sync 在请求线程内建 pending 行并**提前 commit**，随后才把任务交给
+  task_runner——后台线程用的是独立 session，看不到未提交的行。这是
+  「写接口一律 @with_transaction」约定的唯一例外，原因即此。
+- 任务线程内自行管理 commit/rollback：分段提交（进度对外可见），异常整段
+  rollback 后把实体标 failed（错误摘要截断入库，堆栈只进日志）。
+- CID 调用一律经 cid_data_service（每次新建客户端、用返回值不用属性）。
+"""
+import json
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+from flask import current_app
+
+from app import db
+from app.dao.cloud_account_dao import CloudAccountDAO
+from app.dao.cloud_resource_dao import CloudResourceDAO, ResourceSyncDAO
+from app.exceptions import ConflictError, ResourceNotFoundError, ValidationError
+from app.models.cloud_resource import CloudResource, ResourceSync, _utcnow
+from app.schemas.cloud_resource_schema import (CloudResourceResponse,
+                                               ResourceSummaryResponse,
+                                               ResourceSyncResponse)
+from app.services import cid_data_service
+from app.utils.audit_logger import log_user_action
+from app.utils.task_runner import TaskAlreadyRunning, submit_task
+
+logger = logging.getLogger("app.cloud_resource")
+
+_ERROR_TEXT_LIMIT = 2000
+_TASK_KIND = "resource_sync"
+
+
+class CloudResourceService:
+    # ------------------------------------------------------------------
+    # 发起同步（请求线程）
+    # ------------------------------------------------------------------
+    @classmethod
+    def start_sync(cls, account_en_name: str, operator_id: Optional[int],
+                   page_size: Optional[int] = None,
+                   sleep_seconds: Optional[float] = None) -> ResourceSyncResponse:
+        account = CloudAccountDAO.get_by_en_name(account_en_name)
+        if not account:
+            raise ResourceNotFoundError("CloudAccount", account_en_name)
+        provider = account.cloud_provider
+        if provider not in cid_data_service.RESOURCE_SYNC_SUPPORTED_PROVIDERS:
+            raise ValidationError(
+                f"resource inventory sync is not yet available for provider '{provider}' "
+                f"(supported: {', '.join(cid_data_service.RESOURCE_SYNC_SUPPORTED_PROVIDERS)})"
+            )
+        if ResourceSyncDAO.has_unfinished(account_en_name):
+            raise ConflictError("A resource sync task is already pending/running for this account")
+
+        sync = ResourceSyncDAO.create(account_en_name, provider, created_by=operator_id)
+        # 提前 commit：后台线程的独立 session 必须能看到这一行（见模块 docstring）
+        db.session.commit()
+        log_user_action(action='start_resource_sync', operator_id=operator_id,
+                        target_type='resource_sync', target_id=sync.id)
+
+        cfg = current_app.config
+        try:
+            submit_task(
+                cls._run_sync,
+                kind=_TASK_KIND,
+                dedup_key=account_en_name,
+                fn_kwargs={
+                    "sync_id": sync.id,
+                    "page_size": page_size or cfg.get("SYNC_DEFAULT_PAGE_SIZE", 100),
+                    "sleep_seconds": sleep_seconds if sleep_seconds is not None
+                    else cfg.get("SYNC_DEFAULT_SLEEP_SECONDS", 2.0),
+                },
+                on_crash=lambda: cls._mark_crashed(sync.id),
+            )
+        except TaskAlreadyRunning:
+            # 并发双提交的进程内兜底（DB 检查与 submit 之间的窗口）
+            sync.status = 'failed'
+            sync.error = 'superseded by a concurrent submission'
+            sync.finished_at = _utcnow()
+            db.session.commit()
+            raise ConflictError("A resource sync task is already running for this account")
+        return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
+
+    # ------------------------------------------------------------------
+    # 任务线程入口
+    # ------------------------------------------------------------------
+    @classmethod
+    def _run_sync(cls, sync_id: int, page_size: int, sleep_seconds: float) -> None:
+        sync = ResourceSyncDAO.get_by_id(sync_id)
+        if sync is None or sync.status != 'pending':
+            return  # 已被崩溃恢复标 failed 或被并发取代
+        account = CloudAccountDAO.get_by_en_name(sync.account_en_name)
+        if account is None:
+            cls._finish(sync, 'failed', error=f"cloud account '{sync.account_en_name}' no longer exists")
+            return
+
+        try:
+            sync.status = 'running'
+            sync.started_at = _utcnow()
+            sync.phase = 'counts'
+            sync.progress = 5
+            db.session.commit()
+
+            if cls._cancelled(sync):
+                cls._finish(sync, 'failed', error='cancelled by user')
+                return
+
+            cls._precheck_provider(account)
+            sync.progress = 10
+            db.session.commit()
+
+            inventory = cid_data_service.fetch_resource_inventory(
+                sync.provider, account.ak, account.sk,
+                page_size=page_size, sleep_time=sleep_seconds,
+            )
+            rows = inventory["rows"]
+            sync.phase = 'details'
+            sync.progress = 60
+            sync.expected_total = inventory.get("expected_total")
+            sync.fetched_total = len(rows)
+            sync.summary_by_type = json.dumps(inventory.get("by_type") or [], ensure_ascii=False)
+            sync.summary_by_region = json.dumps(inventory.get("by_region") or [], ensure_ascii=False)
+            db.session.commit()
+
+            if cls._cancelled(sync):
+                cls._finish(sync, 'failed', error='cancelled by user')
+                return
+
+            result = CloudResourceDAO.upsert_account_resources(
+                sync.account_en_name, sync.provider, rows, sync.id)
+            sync.progress = 85
+            db.session.commit()
+
+            sync.gone_count = CloudResourceDAO.mark_gone(sync.account_en_name, sync.id)
+            sync.upserted_count = result["inserted"] + result["updated"]
+
+            status, error = cls._consistency_verdict(sync.expected_total, sync.fetched_total)
+            cls._finish(sync, status, error=error)
+            logger.info(
+                "resource sync #%s finished: status=%s fetched=%s expected=%s upserted=%s gone=%s",
+                sync.id, status, sync.fetched_total, sync.expected_total,
+                sync.upserted_count, sync.gone_count)
+        except Exception as exc:  # noqa: BLE001 —— 任务线程必须全兜底，绝不让实体卡 running
+            db.session.rollback()
+            logger.exception("resource sync #%s failed", sync_id)
+            sync = ResourceSyncDAO.get_by_id(sync_id)
+            if sync is not None:
+                cls._finish(sync, 'failed', error=f"{type(exc).__name__}: {exc}")
+
+    @classmethod
+    def _precheck_provider(cls, account) -> None:
+        """同步前置探测：把可明确诊断的失败在拉数据之前拦截，给可操作的错误文案。"""
+        if account.cloud_provider != 'aliyun':
+            return
+        status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)
+        if not status:
+            return  # 探测本身失败（网络/权限）不拦截，交给一致性校验兜底
+        if status.get('ServiceStatus') != 'Enabled':
+            raise ValidationError(
+                "Aliyun ResourceCenter is not enabled for this account. "
+                "开通为一次性免费操作，需主账号或为子用户额外授权 "
+                "(EnableResourceCenter + ram:CreateServiceLinkedRole)，开通后等待初始化完成再同步。"
+            )
+        initial = status.get('InitialStatus')
+        if initial not in (None, 'Finished'):
+            raise ValidationError(
+                f"Aliyun ResourceCenter is initializing (InitialStatus={initial}), retry later"
+            )
+
+    @classmethod
+    def _consistency_verdict(cls, expected: Optional[int],
+                             fetched: Optional[int]) -> Tuple[str, Optional[str]]:
+        """防"假 0/假全量"（CID 权限/限流错误容错返回部分结果，空 ≠ 无资源）。"""
+        fetched = fetched or 0
+        if expected is None:
+            # 概览不可用（如腾讯 counts 为客户端聚合）：全空视为可疑失败
+            if fetched == 0:
+                return 'failed', ("fetched 0 resources and no independent overview count to verify; "
+                                  "likely insufficient RAM permissions — not reporting as an empty account")
+            return 'success', None
+        if fetched == 0 and expected > 0:
+            return 'failed', (f"fetched 0 resource details while overview reports {expected}; "
+                              f"likely insufficient permissions on resource-list APIs")
+        if expected == 0 and fetched == 0:
+            return 'success', None
+        tolerance = current_app.config.get("SYNC_CONSISTENCY_TOLERANCE", 0.05)
+        if expected > 0 and fetched < expected * (1 - tolerance):
+            return 'partial', (f"fetched {fetched} rows but overview reports {expected} "
+                               f"(below {(1 - tolerance):.0%} tolerance); "
+                               f"possible throttling or partial permission failure")
+        return 'success', None
+
+    @classmethod
+    def _cancelled(cls, sync: ResourceSync) -> bool:
+        db.session.refresh(sync)  # 读取请求线程可能刚写入的 cancel_requested
+        return bool(sync.cancel_requested)
+
+    @classmethod
+    def _finish(cls, sync: ResourceSync, status: str, error: Optional[str] = None) -> None:
+        sync.status = status
+        sync.progress = 100 if status in ('success', 'partial', 'failed') else sync.progress
+        sync.phase = None
+        if error:
+            sync.error = error[:_ERROR_TEXT_LIMIT]
+        sync.finished_at = _utcnow()
+        db.session.commit()
+
+    @classmethod
+    def _mark_crashed(cls, sync_id: int) -> None:
+        """on_crash 兜底：_run_sync 自身裸抛（含 except 分支再出错）时标 failed。"""
+        try:
+            sync = ResourceSyncDAO.get_by_id(sync_id)
+            if sync is not None and sync.status in ('pending', 'running'):
+                sync.status = 'failed'
+                sync.error = 'task thread crashed unexpectedly; see server log'
+                sync.finished_at = _utcnow()
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.exception("failed to mark crashed resource sync #%s", sync_id)
+
+    # ------------------------------------------------------------------
+    # 查询与取消（请求线程）
+    # ------------------------------------------------------------------
+    @classmethod
+    def list_syncs(cls, account_en_name: Optional[str], page: int,
+                   per_page: int) -> Tuple[List[ResourceSyncResponse], int]:
+        syncs, total = ResourceSyncDAO.list_syncs(account_en_name=account_en_name,
+                                                  page=page, per_page=per_page)
+        return [ResourceSyncResponse(**ResourceSyncDAO.serialize(s)) for s in syncs], total
+
+    @classmethod
+    def get_sync(cls, sync_id: int) -> ResourceSyncResponse:
+        sync = ResourceSyncDAO.get_by_id(sync_id)
+        if not sync:
+            raise ResourceNotFoundError("ResourceSync", sync_id)
+        return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
+
+    @classmethod
+    def cancel_sync(cls, sync_id: int, operator_id: Optional[int]) -> ResourceSyncResponse:
+        """协作式取消：置 cancel_requested，任务线程在检查点收尾（拉取中无法立即中断）。"""
+        sync = ResourceSyncDAO.get_by_id(sync_id)
+        if not sync:
+            raise ResourceNotFoundError("ResourceSync", sync_id)
+        if sync.status not in ('pending', 'running'):
+            raise ConflictError(f"task already finished with status '{sync.status}'")
+        sync.cancel_requested = True
+        db.session.commit()
+        log_user_action(action='cancel_resource_sync', operator_id=operator_id,
+                        target_type='resource_sync', target_id=sync.id)
+        return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
+
+    @classmethod
+    def list_resources(cls, account_en_name: str, *, resource_type: Optional[str],
+                       region: Optional[str], keyword: Optional[str], status: str,
+                       page: int, per_page: int) -> Tuple[List[CloudResourceResponse], int]:
+        cls._require_account(account_en_name)
+        resources, total = CloudResourceDAO.list_resources(
+            account_en_name, resource_type=resource_type, region=region,
+            keyword=keyword, status=status, page=page, per_page=per_page)
+        return [CloudResourceResponse(**CloudResourceDAO.serialize(r)) for r in resources], total
+
+    @classmethod
+    def get_summary(cls, account_en_name: str) -> ResourceSummaryResponse:
+        account = cls._require_account(account_en_name)
+        status_counts = CloudResourceDAO.count_by_status(account_en_name)
+        latest = ResourceSyncDAO.get_latest_usable(account_en_name)
+        return ResourceSummaryResponse(
+            account_en_name=account_en_name,
+            provider=account.cloud_provider,
+            active_count=status_counts.get('active', 0),
+            gone_count=status_counts.get('gone', 0),
+            by_type=CloudResourceDAO.count_by_group(account_en_name, 'resource_type'),
+            by_region=CloudResourceDAO.count_by_group(account_en_name, 'region'),
+            latest_sync=ResourceSyncResponse(**ResourceSyncDAO.serialize(latest)) if latest else None,
+        )
+
+    @classmethod
+    def _require_account(cls, account_en_name: str):
+        account = CloudAccountDAO.get_by_en_name(account_en_name)
+        if not account:
+            raise ResourceNotFoundError("CloudAccount", account_en_name)
+        return account

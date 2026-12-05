@@ -88,4 +88,8 @@ def build_flask_config(config_name: str = None) -> dict:
         "SERVER_PORT": s.server_port,
         "APP_PROFILE": s.app_profile,
         "DB_BACKEND": s.db_backend,
+        # 云数据同步任务（资产清单/告警规则），声明见 settings.py
+        "SYNC_CONSISTENCY_TOLERANCE": s.sync_consistency_tolerance,
+        "SYNC_DEFAULT_PAGE_SIZE": s.sync_default_page_size,
+        "SYNC_DEFAULT_SLEEP_SECONDS": s.sync_default_sleep_seconds,
     }

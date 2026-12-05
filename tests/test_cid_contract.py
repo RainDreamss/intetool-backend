@@ -11,6 +11,7 @@ get_eip_bandwidth_rank 的 statistics_approach str → Optional[List[str]]），
 """
 import inspect
 
+from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
 from cloudinstancehandler.volcengine.VPC import BandwidthPackage as VolcBWP
@@ -51,3 +52,11 @@ def test_volcengine_kwargs():
     _bind(VolcBWP.fetch_instance_info, region_id="cn-shanghai", instance_ids=["bwp-x"], auto_accumulate=True)
     _bind(VolcBWP.get_eip_bandwidth_rank, time_range={}, direction="out",
           statistics_approach=["max"], display_size=100)
+
+
+def test_aliyun_resource_center_kwargs():
+    # cid_data_service：资产同步前置探测 + 概览计数 + 全量明细（v2.1.0 新增模块）
+    _bind(AliyunResource.fetch_service_status)
+    _bind(AliyunResource.fetch_resource_counts, group_by_key="ResourceType")
+    _bind(AliyunResource.fetch_resource_counts, group_by_key="Region")
+    _bind(AliyunResource.fetch_instance_info, page_size=100, sleep_time=2)

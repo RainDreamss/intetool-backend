@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     # --- 开关 ---
     enable_debug_log: bool = True
 
+    # --- 云数据同步（资产清单/告警规则同步任务）---
+    # 明细行数低于概览计数 ×(1-容忍度) 时任务标记 partial（CID 权限/限流错误
+    # 会容错返回部分结果，"假 0/假全量"必须显式警示，见交接文档 2.5-1）
+    sync_consistency_tolerance: float = 0.05
+    sync_default_page_size: int = 100       # 明细分页大小（各云上限不同，适配层钳制）
+    sync_default_sleep_seconds: float = 2.0  # 页间限流休眠
+
     # --- 派生值（不从 env 读）---
     @property
     def resolved_debug(self) -> bool:

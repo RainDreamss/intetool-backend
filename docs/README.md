@@ -17,6 +17,7 @@
 | [cloud_account_api.md](./cloud_account_api.md) | `cloud_account.py` | `/api/cloud-accounts` | 多云账号（AK/SK）管理 |
 | [cloud_tool_api.md](./cloud_tool_api.md) | `cloud_tool.py` | `/api/cloud-tools` | 云工具：地域列表、RAM 用户批量查询、IP 定位与实例查询 |
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
+| [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
@@ -84,6 +85,16 @@
 |--------|-----|------|------|
 | POST | `/api/cloud-monitor/bandwidth-rank` | 🔑（全角色） | 带宽包内 EIP 带宽排行 |
 | POST | `/api/cloud-monitor/packages` | 🔑（全角色） | 共享带宽包列表 |
+
+### cloud_resource（云资产清单，详见 cloud_resource_api.md）🆕
+| Method | URL | 鉴权 | 说明 |
+|--------|-----|------|------|
+| POST | `/api/resources/sync` | 🔑（admin/oper） | 发起资产刷新（后台任务，202 返回任务行） |
+| GET | `/api/resources/syncs` | 🔑（全角色） | 同步历史列表 |
+| GET | `/api/resources/syncs/<sync_id>` | 🔑（全角色） | 同步任务详情（轮询端点） |
+| POST | `/api/resources/syncs/<sync_id>/cancel` | 🔑（admin/oper） | 协作式取消同步 |
+| GET | `/api/resources/summary` | 🔑（全角色） | 资产概览（类型/地域计数 + 最近可用同步） |
+| GET | `/api/resources` | 🔑（全角色） | 资产明细分页（类型/地域/关键字/active-gone 筛选） |
 
 ### oper-groups（运维组）
 | Method | URL | 鉴权 | 说明 |

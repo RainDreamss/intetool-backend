@@ -31,5 +31,11 @@ cd intetool-backend
 - `test_app_factory.py`：预期路由/蓝图注册、已删模块（`main`/`log_viewer`）不复活哨兵、admin 引导、`/health`
 - `test_response_envelope.py`：统一响应外壳字段、`X-Trace-ID` 透传、404 错误码
 - `test_auth.py`：登录成功/失败/非 JSON 请求(415)/空 JSON body(400)、`/api/me` 鉴权（缺失/无效 Token）、敏感字段不回显、`@require_role` 角色拦截与 admin 放行（201）
+- `test_cid_contract.py`：CID 接口签名契约哨兵（inspect.signature 静态绑定，不调云 API；CID 改签名这里先红）
+- `test_time_format.py`：时间契约（+00:00 ISO 输出、naive UTC 入库）
+- `test_task_runner.py`：后台任务基建（app context 注入、去重与释放、on_crash 兜底、崩溃恢复标记）
+- `test_cid_data_service.py`：CID 归一化纯逻辑（判空陷阱 / ID float64 退化 / 列漂移缺键 / tags 双风格 / 时间多形态），tests/unit 层首批用例
+- `test_cloud_resource.py`：云资产清单模块冒烟——monkeypatch CID 适配层后走真实任务线程 + 临时 SQLite 全链路（同步成功/partial/假 0 failed/gone 软删/取消/重复提交 409/角色与鉴权）
+- `integration/test_cloud_resource_aliyun.py`：真实阿里云资产同步冒烟（需 ALIYUN_ACCESS_KEY/SECRET_KEY 环境变量，缺失自动 skip；断言只用计数与状态，不落盘真实资源数据）
 
 待补计划见 TODO.md（本地文件，不入仓库）。
