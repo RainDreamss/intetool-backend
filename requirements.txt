@@ -35,6 +35,8 @@ crazy-cloud-instance-handler @ git+https://github.com/RainReam233/CloudInstanceH
 # 数据处理
 # 后端 app/services 与 app/utils 直接 import pandas；CID 也依赖 pandas，但本仓库为直接使用方，故显式列出
 pandas==2.3.2
+# 扫描结果 Excel 导出直接 import openpyxl（CID 亦依赖，本仓库为直接使用方，故显式列出）
+openpyxl==3.1.5
 
 # 网络与系统
 paramiko==4.0.0

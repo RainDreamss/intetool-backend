@@ -37,7 +37,7 @@ cd intetool-backend
 - `test_cid_data_service.py`：CID 归一化纯逻辑（判空陷阱 / ID float64 退化 / 列漂移缺键 / tags 双风格 / 时间多形态），tests/unit 层首批用例
 - `test_cloud_resource.py`：云资产清单模块冒烟——monkeypatch CID 适配层后走真实任务线程 + 临时 SQLite 全链路（同步成功/partial/假 0 failed/gone 软删/取消/重复提交 409/角色与鉴权）
 - `test_alarm_rule.py`：告警规则模块冒烟——同上模式（delete-and-replace 整替语义/scope 计数/0 规则与 PARSE_ERROR warning/取消/409/角色与鉴权）
-- `test_alarm_scan.py`：告警扫描 L4 判定语义全用例——直接播种资产/规则/关联构造数据（零 CID 调用），覆盖 INSTANCE 排除、ALL 覆盖（映射命中/未知 namespace 保守/policy_regions 地域限定）、TAG/GROUP 疑似覆盖、PARSE_ERROR 不覆盖、白名单通配、profile 各类过滤、require_rule_enabled、scope 三模式、统计口径守恒、profile/映射表 CRUD 与权限
+- `test_alarm_scan.py`：告警扫描 L4 判定语义全用例——直接播种资产/规则/关联构造数据（零 CID 调用），覆盖 INSTANCE 排除、ALL 覆盖（映射命中/未知 namespace 保守/policy_regions 地域限定）、TAG/GROUP 疑似覆盖、PARSE_ERROR 不覆盖、白名单通配、profile 各类过滤、require_rule_enabled、scope 三模式、统计口径守恒、profile/映射表 CRUD 与权限、Excel 导出（双工作表/筛选/409/404/鉴权）
 - `integration/test_cloud_resource_aliyun.py`：真实阿里云资产同步冒烟（需 ALIYUN_ACCESS_KEY/SECRET_KEY 环境变量，缺失自动 skip；断言只用计数与状态，不落盘真实资源数据）
 - `integration/test_alarm_rule_aliyun.py`：真实阿里云 CMS 规则同步冒烟（同上约定；0 规则合法但必须带权限提示 warning）
 - `integration/test_alarm_scan_aliyun.py`：真实阿里云扫描全链路（资产同步→规则同步→扫描），断言统计口径守恒与 findings 行数一致

@@ -15,8 +15,12 @@ import fnmatch
 import json
 import logging
 from collections import Counter
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from openpyxl import Workbook
+from openpyxl.utils import get_column_letter
 
 from app import db
 from app.dao.alarm_rule_dao import AlarmRuleResourceDAO, AlarmRuleSyncDAO
@@ -48,10 +52,38 @@ FINDING_SUSPECTED = "SUSPECTED_COVERED"
 
 _SEED_FILE = Path(__file__).resolve().parent.parent / "data" / "alarm_ns_type_map_seed.json"
 
+# Excel 导出（Phase 4）：内存 BytesIO 直出，不落盘临时文件（无清理负担）
+_EXPORT_PAGE = 1000
+_EXPORT_HEADERS = ["判定", "资源ID", "资源名称", "资源类型", "地域", "疑似覆盖原因"]
+_EXPORT_COLUMN_WIDTHS = [22, 30, 32, 28, 16, 50]
+_FINDING_TYPE_LABELS = {
+    FINDING_UNCOVERED: "未配置告警规则",
+    FINDING_SUSPECTED: "疑似已覆盖(TAG/GROUP)",
+}
+
 
 def _like_pattern_to_fnmatch(pattern: str) -> str:
     """SQL LIKE 通配 → fnmatch 通配（% → *、_ → ?）。映射表模式仅这两种通配。"""
     return pattern.replace("%", "*").replace("_", "?")
+
+
+def _format_suspect_reason(raw: Optional[str]) -> str:
+    """suspect_reason JSON → Excel 单元格可读文本。"""
+    if not raw:
+        return ""
+    try:
+        items = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return raw
+    parts = []
+    for item in items if isinstance(items, list) else []:
+        seg = f"{item.get('scope', '')}:{item.get('alarm_id', '')}"
+        if item.get("tag_key"):
+            seg += f"(tag {item['tag_key']}={item.get('tag_value') or ''})"
+        if item.get("instance_group_id"):
+            seg += f"(group {item['instance_group_id']})"
+        parts.append(seg)
+    return "; ".join(parts)
 
 
 class AlarmScanService:
@@ -456,6 +488,81 @@ class AlarmScanService:
             scan_id, finding_type=finding_type, resource_type=resource_type,
             region=region, keyword=keyword, page=page, per_page=per_page)
         return [ScanFindingResponse(**ScanFindingDAO.serialize(f)) for f in findings], total
+
+    # ------------------------------------------------------------------
+    # Excel 导出
+    # ------------------------------------------------------------------
+    @classmethod
+    def export_findings(cls, scan_id: int, finding_type: Optional[str],
+                        operator_id: Optional[int]) -> Tuple[BytesIO, str]:
+        """生成扫描结果 Excel（内存 BytesIO 直出，不落盘临时文件）。
+
+        文件名沿老脚本约定：{账号}_{日期}_未配告警资源.xlsx。
+        Returns: (buffer, download_name)
+        """
+        scan = ScanDAO.get_by_id(scan_id)
+        if not scan:
+            raise ResourceNotFoundError("Scan", scan_id)
+        if scan.status != 'success':
+            raise ConflictError(
+                f"scan #{scan_id} has not finished successfully "
+                f"(status='{scan.status}'), nothing to export")
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = '未配告警资源'
+        ws.append(_EXPORT_HEADERS)
+        for idx, width in enumerate(_EXPORT_COLUMN_WIDTHS, start=1):
+            ws.column_dimensions[get_column_letter(idx)].width = width
+
+        page, total_rows = 1, 0
+        while True:
+            findings, total = ScanFindingDAO.list_findings(
+                scan_id, finding_type=finding_type, page=page, per_page=_EXPORT_PAGE)
+            for f in findings:
+                ws.append([
+                    _FINDING_TYPE_LABELS.get(f.finding_type, f.finding_type),
+                    f.resource_id, f.resource_name, f.resource_type, f.region,
+                    _format_suspect_reason(f.suspect_reason),
+                ])
+            total_rows += len(findings)
+            if page * _EXPORT_PAGE >= total:
+                break
+            page += 1
+
+        cls._append_stats_sheet(wb, scan)
+
+        buffer = BytesIO()
+        wb.save(buffer)
+        buffer.seek(0)
+        date_str = (scan.created_at or _utcnow()).strftime('%Y%m%d')
+        filename = f"{scan.account_en_name}_{date_str}_未配告警资源.xlsx"
+        log_user_action(action='export_alarm_scan', operator_id=operator_id,
+                        target_type='scan', target_id=scan.id,
+                        details={'finding_type': finding_type, 'rows': total_rows})
+        return buffer, filename
+
+    @staticmethod
+    def _append_stats_sheet(wb: Workbook, scan: Scan) -> None:
+        """第二个工作表：扫描统计与数据基线（导出文件自解释，脱离平台可读）。"""
+        ws = wb.create_sheet('扫描统计')
+        ws.append(['项', '值'])
+        ws.column_dimensions['A'].width = 36
+        ws.column_dimensions['B'].width = 24
+        stats = json.loads(scan.stats_json) if scan.stats_json else {}
+        for key in ('total_filtered', 'covered_instance', 'covered_all',
+                    'whitelisted', 'uncovered', 'suspected_covered',
+                    'parse_error_rows'):
+            ws.append([key, stats.get(key)])
+        for key in ('uncovered_by_type', 'suspected_by_type'):
+            for type_name, count in (stats.get(key) or {}).items():
+                ws.append([f'{key}:{type_name}', count])
+        ws.append(['scan_id', scan.id])
+        ws.append(['account', scan.account_en_name])
+        ws.append(['provider', scan.provider])
+        ws.append(['resource_sync_id', scan.resource_sync_id])
+        ws.append(['alarm_sync_id', scan.alarm_sync_id])
+        ws.append(['profile_id', scan.profile_id])
 
     # ------------------------------------------------------------------
     # Namespace↔类型映射管理（admin）

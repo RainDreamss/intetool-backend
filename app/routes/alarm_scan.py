@@ -6,12 +6,12 @@ CRUD）、/api/alarm-ns-type-map（Namespace↔资源类型映射元数据管理
 事务边界说明同 cloud_resource 路由：start/cancel 的 commit 由 service 显式
 控制（后台线程启动前必须先落库任务行）。
 """
-from flask import Blueprint, request
+from flask import Blueprint, request, send_file
 
 from app.exceptions import ValidationError
 from app.schemas.alarm_scan_schema import (FindingListQuery,
                                            NsTypeMapCreateRequest,
-                                           NsTypeMapUpdateRequest,
+                                           NsTypeMapUpdateRequest, ScanExportQuery,
                                            ScanListQuery, ScanProfileListQuery,
                                            ScanProfileCreateRequest,
                                            ScanProfileUpdateRequest,
@@ -87,6 +87,25 @@ def list_findings(scan_id):
     )
     return api_response_pagination(items=items, total=total,
                                    page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scans/<int:scan_id>/export', methods=['GET'])
+@require_auth
+def export_scan(scan_id):
+    """导出扫描结果 Excel（文件下载流，不走 JSON 响应外壳）。
+
+    内存直出无落盘临时文件；文件名 {账号}_{日期}_未配告警资源.xlsx（沿老脚本约定）。
+    """
+    query = ScanExportQuery(**request.args)
+    current = request.current_user
+    buffer, filename = AlarmScanService.export_findings(
+        scan_id, finding_type=query.finding_type, operator_id=current['id'])
+    return send_file(
+        buffer,
+        as_attachment=True,
+        download_name=filename,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
 
 
 # ---------------------------------------------------------------------------

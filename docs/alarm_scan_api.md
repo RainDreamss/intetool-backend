@@ -165,6 +165,27 @@ finding 行字段：
 
 ---
 
+## 3.5 导出扫描结果 Excel
+
+- **URL**：`/api/scans/<scan_id>/export`
+- **Method**：`GET`
+- **角色**：全角色
+- **响应**：文件下载流（`Content-Disposition: attachment`，**不走 JSON 响应外壳**）
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `finding_type` | string | 可选，`UNCOVERED` / `SUSPECTED_COVERED`，缺省导出全部 |
+
+- 文件名：`{账号}_{日期}_未配告警资源.xlsx`（沿老脚本约定，日期为扫描创建日）。
+- 工作表 1「未配告警资源」：判定 / 资源ID / 资源名称 / 资源类型 / 地域 / 疑似覆盖原因
+  （TAG/GROUP 命中详情，如 `TAG:alertRuleFake0001(tag env=prod)`）。
+- 工作表 2「扫描统计」：stats 全量指标 + 按类型分组计数 + 数据基线
+  （scan_id / 两个 sync_id / profile_id），导出文件脱离平台可自解释。
+- 未成功结束的扫描（pending/running/failed）导出返回 409；扫描不存在 404。
+- 服务端内存直出（BytesIO），**不落盘临时文件**；导出动作记审计日志。
+
+---
+
 ## 4. 扫描 profile（过滤配置）
 
 老脚本硬编码业务过滤规则的平台化：per 云 + 账号的 JSON 配置。
@@ -255,4 +276,5 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
    提示"疑似已覆盖，需人工确认"。
 3. `warning` 非空展示警示条；profile 管理页提供 config 表单化编辑
    （各数组字段标签选择器化，通配白名单支持批量粘贴）。
-4. 导出（Excel）为下一期接口，届时在本页加导出按钮。
+4. 导出按钮指向 `GET /api/scans/<id>/export`（带当前 finding_type 筛选参数），
+   浏览器原生下载；扫描未成功时按钮置灰（后端 409 兜底）。

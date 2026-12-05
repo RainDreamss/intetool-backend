@@ -503,6 +503,86 @@ def test_seed_idempotent_no_overwrite(app, client, admin_headers, accounts):
 
 
 # ---------------------------------------------------------------------------
+# Excel 导出
+# ---------------------------------------------------------------------------
+
+def _load_export(resp):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    return load_workbook(BytesIO(resp.data))
+
+
+def test_export_excel_full(app, client, admin_headers, accounts):
+    seed_resources(app, [
+        {'resource_id': 'i-fake1'},
+        {'resource_id': 'oss-1', 'resource_type': OSS}])
+    seed_rules(app, [make_rule('rule-tag')],
+               [make_assoc('rule-tag', None, 'TAG', tag_key='env', tag_value='prod')])
+    scan = run_scan(client, admin_headers)
+
+    resp = client.get(f'/api/scans/{scan["id"]}/export', headers=admin_headers)
+    assert resp.status_code == 200
+    assert 'spreadsheetml' in resp.content_type
+    assert 'attachment' in resp.headers['Content-Disposition']
+    assert 'xlsx' in resp.headers['Content-Disposition']
+
+    wb = _load_export(resp)
+    assert wb.sheetnames == ['未配告警资源', '扫描统计']
+    rows = list(wb['未配告警资源'].iter_rows(values_only=True))
+    assert rows[0] == ('判定', '资源ID', '资源名称', '资源类型', '地域', '疑似覆盖原因')
+    data = {r[1]: r for r in rows[1:]}
+    assert set(data) == {'i-fake1', 'oss-1'}
+    # TAG 命中 ECS（种子映射）→ 疑似已覆盖；OSS 无映射 → 未配置
+    assert data['i-fake1'][0] == '疑似已覆盖(TAG/GROUP)'
+    assert 'TAG:rule-tag' in data['i-fake1'][5]
+    assert 'tag env=prod' in data['i-fake1'][5]
+    assert data['oss-1'][0] == '未配置告警规则'
+    assert not data['oss-1'][5]      # openpyxl 把空串单元格读回为 None
+
+    stats_rows = dict((r[0], r[1]) for r in wb['扫描统计'].iter_rows(values_only=True))
+    assert stats_rows['total_filtered'] == 2
+    assert stats_rows['uncovered'] == 1
+    assert stats_rows['suspected_covered'] == 1
+    assert stats_rows['scan_id'] == scan['id']
+
+
+def test_export_with_finding_type_filter(app, client, admin_headers, accounts):
+    seed_resources(app, [{'resource_id': 'i-fake1'}, {'resource_id': 'i-fake2'}])
+    seed_rules(app, [make_rule('rule-1')],
+               [make_assoc('rule-1', 'i-fake1', 'INSTANCE')])
+    scan = run_scan(client, admin_headers)
+
+    resp = client.get(f'/api/scans/{scan["id"]}/export?finding_type=UNCOVERED',
+                      headers=admin_headers)
+    rows = list(_load_export(resp)['未配告警资源'].iter_rows(values_only=True))
+    assert [r[1] for r in rows[1:]] == ['i-fake2']
+
+    bad = client.get(f'/api/scans/{scan["id"]}/export?finding_type=BOGUS',
+                     headers=admin_headers)
+    assert bad.status_code == 400
+
+
+def test_export_unfinished_scan_conflict(app, client, admin_headers, accounts):
+    from app.dao.alarm_scan_dao import ScanDAO
+    with app.app_context():
+        scan = ScanDAO.create(ACCT, PROVIDER, resource_sync_id=1, alarm_sync_id=1,
+                              profile_id=None, scope={'mode': 'all'}, created_by=None)
+        scan.status = 'running'
+        db.session.commit()
+        scan_id = scan.id
+    resp = client.get(f'/api/scans/{scan_id}/export', headers=admin_headers)
+    assert resp.status_code == 409
+
+
+def test_export_unknown_scan_404(client, admin_headers, accounts):
+    assert client.get('/api/scans/999999/export', headers=admin_headers).status_code == 404
+
+
+def test_export_requires_auth(client, accounts):
+    assert client.get('/api/scans/1/export').status_code == 401
+
+
+# ---------------------------------------------------------------------------
 # 纯函数
 # ---------------------------------------------------------------------------
 

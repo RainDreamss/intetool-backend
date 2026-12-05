@@ -115,6 +115,7 @@
 | GET | `/api/scans/<scan_id>` | 🔑（全角色） | 扫描详情（轮询端点，含 stats 统计） |
 | POST | `/api/scans/<scan_id>/cancel` | 🔑（admin/oper） | 协作式取消 |
 | GET | `/api/scans/<scan_id>/findings` | 🔑（全角色） | 结果明细分页（finding_type/type/region/keyword 筛选） |
+| GET | `/api/scans/<scan_id>/export` | 🔑（全角色） | 导出结果 Excel（文件流，两个工作表：明细+统计） |
 | GET | `/api/scan-profiles` | 🔑（全角色） | profile 列表 |
 | POST | `/api/scan-profiles` | 🔑（admin） | 创建 profile |
 | PUT | `/api/scan-profiles/<id>` | 🔑（admin） | 更新 profile |

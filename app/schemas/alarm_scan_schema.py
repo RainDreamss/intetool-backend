@@ -120,6 +120,12 @@ class ScanResponse(BaseModel):
     finished_at: OptionalUTCDatetime = None
 
 
+class ScanExportQuery(BaseModel):
+    """GET /api/scans/<id>/export 查询参数。"""
+    finding_type: Optional[Literal['UNCOVERED', 'SUSPECTED_COVERED']] = Field(
+        default=None, description="缺省导出全部 finding")
+
+
 class ScanFindingResponse(BaseModel):
     id: int
     scan_id: int
