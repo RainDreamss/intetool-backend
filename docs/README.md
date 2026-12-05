@@ -18,6 +18,7 @@
 | [cloud_tool_api.md](./cloud_tool_api.md) | `cloud_tool.py` | `/api/cloud-tools` | 云工具：地域列表、RAM 用户批量查询、IP 定位与实例查询 |
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
 | [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
+| [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（当前支持阿里云）🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
@@ -95,6 +96,15 @@
 | POST | `/api/resources/syncs/<sync_id>/cancel` | 🔑（admin/oper） | 协作式取消同步 |
 | GET | `/api/resources/summary` | 🔑（全角色） | 资产概览（类型/地域计数 + 最近可用同步） |
 | GET | `/api/resources` | 🔑（全角色） | 资产明细分页（类型/地域/关键字/active-gone 筛选） |
+
+### alarm_rule（告警规则，详见 alarm_rule_api.md）🆕
+| Method | URL | 鉴权 | 说明 |
+|--------|-----|------|------|
+| POST | `/api/alarm-rules/sync` | 🔑（admin/oper） | 发起规则+关联展开同步（后台任务，202 返回任务行） |
+| GET | `/api/alarm-rules/syncs` | 🔑（全角色） | 同步历史列表 |
+| GET | `/api/alarm-rules/syncs/<sync_id>` | 🔑（全角色） | 同步任务详情（轮询端点，含 scope_counts/warning） |
+| POST | `/api/alarm-rules/syncs/<sync_id>/cancel` | 🔑（admin/oper） | 协作式取消同步 |
+| GET | `/api/alarm-rules` | 🔑（全角色） | 规则分页（namespace/keyword/enabled 筛选） |
 
 ### oper-groups（运维组）
 | Method | URL | 鉴权 | 说明 |

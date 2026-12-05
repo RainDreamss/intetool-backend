@@ -31,6 +31,20 @@ from app.exceptions import ValidationError
 # 资源清单已支持的 provider（随 Phase 5 逐云扩展）
 RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun",)
 
+# 告警规则同步已支持的 provider（随 Phase 5 逐云扩展）
+ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun",)
+
+# 平台统一 scope 枚举（backup/plan/alarm_scan_implementation.md 1.6 节）：
+# INSTANCE=显式绑定资源 / ALL=对全部同类资源生效 / TAG=标签绑定（疑似覆盖）/
+# GROUP=实例分组或资源组绑定（疑似覆盖）/ GLOBAL_DIMENSION=火山全局规则展开的
+# NaN 行（判定时忽略）/ PARSE_ERROR=CID 解析失败（不参与覆盖判定，人工核查）
+SCOPE_INSTANCE = "INSTANCE"
+SCOPE_ALL = "ALL"
+SCOPE_TAG = "TAG"
+SCOPE_GROUP = "GROUP"
+SCOPE_GLOBAL_DIMENSION = "GLOBAL_DIMENSION"
+SCOPE_PARSE_ERROR = "PARSE_ERROR"
+
 
 # ---------------------------------------------------------------------------
 # 归一化基础工具
@@ -69,6 +83,24 @@ def _id_str(v: Any) -> Optional[str]:
 def _clean(v: Any) -> Any:
     """标量字段判空归一：NaN→None，其余原样（长度截断由列定义兜底）。"""
     return None if _is_null(v) else v
+
+
+def _to_bool(v: Any) -> Optional[bool]:
+    """规则启停状态跨云归一：华为/阿里 bool、腾讯 int 0/1（可能 float64 退化）、
+    火山 enable_state 字符串。无法识别 → None（判定时按"未知"处理）。"""
+    if _is_null(v):
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ('true', '1', 'enabled', 'enable', 'on', 'yes'):
+            return True
+        if s in ('false', '0', 'disabled', 'disable', 'off', 'no'):
+            return False
+    return None
 
 
 def _normalize_tags(raw: Any) -> List[Dict[str, str]]:
@@ -141,10 +173,11 @@ def _counts_df_to_rows(df) -> List[Dict[str, Any]]:
     return rows
 
 
-def _unsupported(kind: str, provider: str) -> ValidationError:
+def _unsupported(kind: str, provider: str,
+                 supported: tuple = RESOURCE_SYNC_SUPPORTED_PROVIDERS) -> ValidationError:
     return ValidationError(
         f"{kind} is not yet available for provider '{provider}' "
-        f"(supported: {', '.join(RESOURCE_SYNC_SUPPORTED_PROVIDERS)})"
+        f"(supported: {', '.join(supported)})"
     )
 
 
@@ -237,3 +270,95 @@ def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[
     if provider == "aliyun":
         return fetch_aliyun_resource_inventory(ak, sk, **kwargs)
     raise _unsupported("resource inventory sync", provider)
+
+
+# ---------------------------------------------------------------------------
+# 告警规则 + 规则×资源关联展开（平台统一行结构，scope 归一见模块头枚举）
+# ---------------------------------------------------------------------------
+# 统一行契约（各云适配函数必须产出这些键）：
+#   规则行: alarm_id / alarm_name / namespace / product_category / enabled /
+#           rule_type_raw / regions(list) / raw(dict)
+#   关联行: alarm_id / resource_id(可空) / scope / namespace / tag_key /
+#           tag_value / instance_group_id / object_region /
+#           policy_regions(list|None) / raw(dict|None)
+
+def _aliyun_normalize_rule(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "alarm_id": _id_str(r.get("RuleId")),
+        "alarm_name": _clean(r.get("RuleName")),
+        "namespace": _clean(r.get("Namespace")),            # 如 acs_ecs_dashboard
+        "product_category": _clean(r.get("ProductCategory")),  # 如 ecs（ALL 覆盖判定用）
+        "enabled": _to_bool(r.get("EnableState")),
+        "rule_type_raw": _clean(r.get("SourceType")),
+        "regions": [],        # 阿里规则无地域字段（账号级；地域由 resource_id join 资产反推）
+        "raw": r,             # 含 SendOK（注意键名大小写）/Escalations/Resources JSON 串等
+    }
+
+
+def _aliyun_normalize_associations(df) -> List[Dict[str, Any]]:
+    """阿里 CMS 展开表（CID 本地解析产物）→ 平台关联行。
+
+    CID 已给出规范列 alarm_id/resource_id/scope（INSTANCE/ALL/PARSE_ERROR），
+    直通即可；按 (alarm_id, resource_id, scope) 去重（规则 Resources 列表
+    可能含重复 ID）；scope 缺失/NaN 归为 PARSE_ERROR（不参与覆盖判定，安全侧）。
+    关联行不存 raw（阿里展开行 = 规则字段副本，规则表已存 raw_json，省体量）。
+    """
+    if df is None or df.empty:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for row in df.to_dict("records"):
+        alarm_id = _id_str(row.get("alarm_id"))
+        if alarm_id is None:
+            continue
+        resource_id = _id_str(row.get("resource_id"))
+        scope = _clean(row.get("scope"))
+        scope = str(scope).upper() if scope is not None else SCOPE_PARSE_ERROR
+        key = (alarm_id, resource_id, scope)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "alarm_id": alarm_id,
+            "resource_id": resource_id,       # ALL/PARSE_ERROR 行为 None
+            "scope": scope,
+            "namespace": _clean(row.get("Namespace")),
+            "tag_key": None, "tag_value": None,
+            "instance_group_id": None, "object_region": None,
+            "policy_regions": None,
+            "raw": None,
+        })
+    return out
+
+
+def fetch_aliyun_alarm_data(ak: str, sk: str, *, page_size: int = 100,
+                            sleep_time: float = 0,
+                            region_id: str = "cn-hangzhou") -> Dict[str, Any]:
+    """拉取阿里云 CMS 告警规则清单 + 关联展开（账号级一次拉全）。
+
+    region_id 仅决定 CMS endpoint（规则记录无地域字段）。展开为 CID 纯本地
+    解析（无 N+1），基于同一客户端对象的规则清单——新建客户端 + 单次调用
+    （铁律 3），展开结果取返回值（铁律 1）。
+
+    ⚠️ CID 对 CMS 业务码非 200（常见于权限不足）静默 break 返回空/部分，
+    本函数无法区分"真 0 规则"与"权限失败"——由 service 层落 warning 提示。
+    """
+    from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
+
+    client = AliyunCMS(ak, sk)
+    records = asyncio.run(client.fetch_alarm_rules(
+        page_size=page_size, region_id=region_id, sleep_time=sleep_time))
+    assoc_df = client.fetch_alarms_associated_resources()  # sync 纯本地
+
+    rules = [
+        norm for norm in (_aliyun_normalize_rule(r) for r in (records or []))
+        if norm["alarm_id"]
+    ]
+    return {"rules": rules, "associations": _aliyun_normalize_associations(assoc_df)}
+
+
+def fetch_alarm_data(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any]:
+    """告警规则同步统一入口（provider 分发）。"""
+    if provider == "aliyun":
+        return fetch_aliyun_alarm_data(ak, sk, **kwargs)
+    raise _unsupported("alarm rule sync", provider, ALARM_SYNC_SUPPORTED_PROVIDERS)

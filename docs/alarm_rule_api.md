@@ -1,0 +1,211 @@
+# 🔔 告警规则 API 文档
+
+> 面向前端的接口文档，对应路由 `app/routes/alarm_rule.py`、服务层 `app/services/alarm_rule_service.py`。
+> 本模块同步各云账号的**告警规则清单**与**规则×资源关联展开**，是告警扫描
+> （`/api/scans`，规划中）的输入数据。规则数据 per 账号**整替更新**（每次成功
+> 同步覆盖旧数据，不留历史版本；历史计数在同步记录里）。
+>
+> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS，账号级一次拉全，关联展开为
+> 本地解析无 N+1）；火山/华为/腾讯逐云交付（未支持的 provider 发起同步返回
+> 400，查询类接口不受影响）。
+
+---
+
+## 0. 通用约定
+
+| 项 | 说明 |
+|----|------|
+| **Base URL** | `http://<host>:5000`（以实际部署为准） |
+| **Content-Type** | `application/json` |
+| **认证** | 🔑 需 `Authorization: Bearer <token>`；发起/取消同步需 `admin` 或 `oper` 角色 |
+| **账号引用** | 云账号英文名 `account`（即 `/api/cloud-accounts` 的 `en_name`） |
+| **时间字段** | 带 `+00:00` 偏移的 ISO 8601 或 `null`（UTC） |
+
+统一响应外壳见 [README.md](./README.md#四通用约定)。后台任务模型与
+[cloud_resource_api.md](./cloud_resource_api.md) 相同：接口立即返回任务行，
+前端轮询详情端点（`phase`: `fetch`=云端拉取 / `persist`=落库；`progress`: 0-100）。
+
+### scope 语义（关联展开行）
+
+关联展开表把每条规则的作用范围归一为统一 `scope` 枚举（扫描判定的核心依据）：
+
+| scope | 含义 | resource_id |
+|-------|------|-------------|
+| `INSTANCE` | 显式绑定到具体资源 | 有值 |
+| `ALL` | 对全部同类资源生效（阿里 Resources/Dimensions 均空；腾讯 IsBindAll） | null |
+| `TAG` | 标签绑定（腾讯，疑似覆盖） | null |
+| `GROUP` | 实例分组/资源组绑定（腾讯/华为，疑似覆盖） | null |
+| `GLOBAL_DIMENSION` | 火山全局规则展开行（扫描判定忽略） | null |
+| `PARSE_ERROR` | 云端数据解析失败（不参与覆盖判定，需人工核查规则） | null |
+
+同步任务的 `scope_counts` 字段给出各 scope 行数分布，前端可用于健康提示
+（如 PARSE_ERROR > 0 时提醒人工核查）。
+
+### 模块错误码
+
+| HTTP 状态 | `code` | 触发场景 |
+|-----------|--------|----------|
+| 400 | `Validation_Error` | provider 暂不支持；请求体缺必填 |
+| 401 | `Missing_Token` / `Invalid_Token` | 未携带 / 无效 Token |
+| 403 | `Insufficient_Permissions` | 角色不足（发起/取消需 admin/oper） |
+| 404 | `Resource_Not_Found` | 账号 / 同步任务不存在 |
+| 409 | `Conflict` | 该账号已有 pending/running 同步；取消已结束的任务 |
+
+### 阿里云前置条件
+
+子用户建议授权 `AliyunCloudMonitorReadOnlyAccess`。⚠️ CMS 对权限类错误
+**静默返回空结果**（云 API 行为），后端无法区分"账号真没规则"与"权限不足"：
+0 规则时任务仍为 `success` 但带 `warning` 提示，前端应展示并引导排查授权。
+
+---
+
+## 1. 发起规则同步
+
+- **URL**：`/api/alarm-rules/sync`
+- **Method**：`POST`
+- **角色**：`admin` / `oper`
+- **成功状态码**：`202 Accepted`
+
+### 请求参数（JSON body）
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `account` | string | ✅ | 云账号 en_name |
+| `page_size` | int | ❌ | 规则分页大小（1-500，缺省用服务端配置） |
+| `sleep_seconds` | float | ❌ | 分页/展开限流休眠秒数（0-30，缺省 0） |
+
+### 响应示例（data，任务行）
+
+```json
+{
+  "id": 5,
+  "account_en_name": "aliyun-demo",
+  "provider": "aliyun",
+  "status": "pending",
+  "phase": null,
+  "progress": 0,
+  "rule_count": 0,
+  "assoc_count": 0,
+  "scope_counts": null,
+  "error": null,
+  "warning": null,
+  "cancel_requested": false,
+  "created_by": 1,
+  "created_at": "2026-12-06T10:00:00+00:00",
+  "started_at": null,
+  "finished_at": null
+}
+```
+
+---
+
+## 2. 同步历史列表
+
+- **URL**：`/api/alarm-rules/syncs`
+- **Method**：`GET`
+- **角色**：全角色
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `account` | string | ❌ | 按账号过滤 |
+| `page` / `per_page` | int | ❌ | 分页（默认 1 / 20，per_page ≤ 100） |
+
+响应为统一分页外壳，`data.items` 元素结构同第 1 节。
+
+---
+
+## 3. 同步任务详情（轮询端点）
+
+- **URL**：`/api/alarm-rules/syncs/<sync_id>`
+- **Method**：`GET`
+- **角色**：全角色
+
+终态 `success` / `failed`。完成后的关键字段：
+
+```json
+{
+  "status": "success",
+  "rule_count": 12,
+  "assoc_count": 48,
+  "scope_counts": { "INSTANCE": 45, "ALL": 2, "PARSE_ERROR": 1 },
+  "warning": "1 association row(s) failed to parse (scope=PARSE_ERROR); ...",
+  "error": null
+}
+```
+
+> `warning` 在 `status=success` 时也可能有值（0 规则权限提示、PARSE_ERROR 行
+> 提示），前端应以非阻断性警示条展示。
+
+---
+
+## 4. 取消同步任务
+
+- **URL**：`/api/alarm-rules/syncs/<sync_id>/cancel`
+- **Method**：`POST`
+- **角色**：`admin` / `oper`
+
+协作式取消（同资产模块）：任务在下一个检查点收尾，结束后 `status=failed`、
+`error="cancelled by user"`。已结束的任务返回 409。
+
+---
+
+## 5. 规则列表
+
+- **URL**：`/api/alarm-rules`
+- **Method**：`GET`（query 参数）
+- **角色**：全角色
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `account` | string | ✅ | 云账号 en_name |
+| `namespace` | string | ❌ | 精确匹配（阿里如 `acs_ecs_dashboard`） |
+| `keyword` | string | ❌ | alarm_id / alarm_name 模糊匹配 |
+| `enabled` | bool | ❌ | `true` / `false`，按启停过滤 |
+| `page` / `per_page` | int | ❌ | 分页 |
+
+### 规则行字段
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | int | 平台内主键 |
+| `account_en_name` / `provider` | string | 归属 |
+| `sync_id` | int | 写入本行的同步运行 |
+| `alarm_id` | string | 云原生规则 ID（跨云统一 str） |
+| `alarm_name` | string \| null | 规则名 |
+| `namespace` | string \| null | 产品命名空间（扫描 ALL 覆盖判定键） |
+| `product_category` | string \| null | 阿里特有（如 `ecs`），其余云 null |
+| `enabled` | bool \| null | 启停状态归一（null=云侧无此概念或无法识别） |
+| `rule_type_raw` | string \| null | 云原生类型（华为 `ALL_INSTANCE` 等，Phase 5 起有值） |
+| `regions` | array | 规则覆盖地域（华为/腾讯有值；阿里/火山为空数组） |
+
+> 云原生完整字段存于库内 `raw_json`，不经此接口回显。
+
+响应示例（分页外壳内 items 元素）：
+
+```json
+{
+  "id": 31,
+  "account_en_name": "aliyun-demo",
+  "provider": "aliyun",
+  "sync_id": 5,
+  "alarm_id": "alertRuleFake0001",
+  "alarm_name": "cpu-utilization-alert",
+  "namespace": "acs_ecs_dashboard",
+  "product_category": "ecs",
+  "enabled": true,
+  "rule_type_raw": "METRIC",
+  "regions": []
+}
+```
+
+---
+
+## 6. 前端交互建议
+
+1. 规则页加载：`GET /api/alarm-rules`（分页 + namespace/keyword/enabled 筛选，
+   筛选项可从最近同步的 scope_counts 与规则聚合生成）。
+2. 「同步规则」按钮：`POST /sync` → 202 后轮询 `GET /syncs/<id>` 至终态；
+   按钮置灰防重复（后端 409 兜底）。
+3. `warning` 非空时展示警示条（尤其 0 规则场景，引导检查 CloudMonitor 只读授权）。
+4. 关联展开数据（scope 明细）本期未开放查询接口——扫描结果
+   （`/api/scans`，下一期）会以 finding 形式呈现覆盖关系。

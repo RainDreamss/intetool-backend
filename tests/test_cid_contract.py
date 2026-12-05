@@ -11,6 +11,7 @@ get_eip_bandwidth_rank 的 statistics_approach str → Optional[List[str]]），
 """
 import inspect
 
+from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
 from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
@@ -60,3 +61,10 @@ def test_aliyun_resource_center_kwargs():
     _bind(AliyunResource.fetch_resource_counts, group_by_key="ResourceType")
     _bind(AliyunResource.fetch_resource_counts, group_by_key="Region")
     _bind(AliyunResource.fetch_instance_info, page_size=100, sleep_time=2)
+
+
+def test_aliyun_cms_kwargs():
+    # cid_data_service.fetch_aliyun_alarm_data：规则清单（账号级一次拉全，
+    # region_id 仅决定 endpoint）+ 关联展开（sync 纯本地，无参数）
+    _bind(AliyunCMS.fetch_alarm_rules, page_size=100, region_id="cn-hangzhou", sleep_time=0)
+    _bind(AliyunCMS.fetch_alarms_associated_resources)

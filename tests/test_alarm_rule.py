@@ -1,0 +1,308 @@
+"""告警规则模块（/api/alarm-rules）冒烟测试。
+
+CID 适配层入口被 monkeypatch 为构造数据：全链路走真实后台任务线程 + 临时
+SQLite（任务状态机、delete-and-replace、scope 计数、warning、取消、去重），
+**不触真实云 API**。假规则/资源 ID 一律一眼假占位。
+"""
+import threading
+import time
+
+import pytest
+
+from app import db
+from app.dao.cloud_account_dao import CloudAccountDAO
+from app.services import cid_data_service
+from tests.conftest import login
+
+ACCT = 'pytest-aliyun-alarm'   # 避开 en_name='main'（create_app 会对其真实调云）
+ACCT_UNSUPPORTED = 'pytest-tencent-alarm'
+
+
+# ---------------------------------------------------------------------------
+# fixtures 与工具
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def aliyun_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Aliyun Alarm', en_name=ACCT,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='aliyun', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT
+
+
+@pytest.fixture()
+def tencent_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Tencent Alarm', en_name=ACCT_UNSUPPORTED,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='tencentcloud', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_UNSUPPORTED
+
+
+@pytest.fixture()
+def oper_headers(client, make_user):
+    creds = make_user('pytest_oper_alarm', role='oper')
+    token = login(client, creds['username'], creds['password'])
+    return {'Authorization': f'Bearer {token}'}
+
+
+@pytest.fixture()
+def patched_cid(monkeypatch):
+    """替换 CID 适配层入口；state['fetch'] 为 dict 或 callable。"""
+    state = {'fetch': None}
+
+    def fake_fetch(provider, ak, sk, **kwargs):
+        assert provider == 'aliyun'
+        assert state['fetch'] is not None, "test forgot to set state['fetch']"
+        result = state['fetch']
+        return result() if callable(result) else result
+
+    monkeypatch.setattr(cid_data_service, 'fetch_alarm_data', fake_fetch)
+    return state
+
+
+def make_rule(alarm_id, *, namespace='acs_ecs_dashboard', product_category='ecs',
+              enabled=True, name=None):
+    return {
+        'alarm_id': alarm_id,
+        'alarm_name': name if name is not None else f'fake-rule-{alarm_id}',
+        'namespace': namespace,
+        'product_category': product_category,
+        'enabled': enabled,
+        'rule_type_raw': None,
+        'regions': [],
+        'raw': {'RuleId': alarm_id},
+    }
+
+
+def make_assoc(alarm_id, resource_id, scope, namespace='acs_ecs_dashboard'):
+    return {
+        'alarm_id': alarm_id,
+        'resource_id': resource_id,       # ALL/PARSE_ERROR 行为 None
+        'scope': scope,
+        'namespace': namespace,
+        'tag_key': None, 'tag_value': None,
+        'instance_group_id': None, 'object_region': None,
+        'policy_regions': None, 'raw': None,
+    }
+
+
+def make_alarm_data(rules=None, associations=None):
+    return {'rules': rules or [], 'associations': associations or []}
+
+
+def post_sync(client, headers, account, expect=202):
+    resp = client.post('/api/alarm-rules/sync', json={'account': account}, headers=headers)
+    assert resp.status_code == expect, resp.get_json()
+    return resp.get_json()
+
+
+def post_sync_with_retry(client, headers, account, expect=202, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        resp = client.post('/api/alarm-rules/sync', json={'account': account}, headers=headers)
+        if resp.status_code != 409 or time.monotonic() > deadline:
+            assert resp.status_code == expect, resp.get_json()
+            return resp.get_json()
+        time.sleep(0.05)
+
+
+def wait_sync(client, headers, sync_id, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        data = client.get(f'/api/alarm-rules/syncs/{sync_id}',
+                          headers=headers).get_json()['data']
+        if data['status'] in ('success', 'failed'):
+            return data
+        time.sleep(0.05)
+    pytest.fail(f'sync #{sync_id} did not finish within {timeout}s')
+
+
+# ---------------------------------------------------------------------------
+# 同步主链路
+# ---------------------------------------------------------------------------
+
+def test_sync_success_rules_and_scopes(client, admin_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('rule-fake001'),
+               make_rule('rule-fake002', namespace='acs_rds_dashboard',
+                         product_category='rds', enabled=False)],
+        associations=[
+            make_assoc('rule-fake001', 'i-fake0001', 'INSTANCE'),
+            make_assoc('rule-fake001', 'i-fake0002', 'INSTANCE'),
+            make_assoc('rule-fake002', None, 'ALL', namespace='acs_rds_dashboard'),
+        ])
+
+    body = post_sync(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['rule_count'] == 2
+    assert sync['assoc_count'] == 3
+    assert sync['scope_counts'] == {'INSTANCE': 2, 'ALL': 1}
+    assert sync['warning'] is None
+    assert sync['finished_at'].endswith('+00:00')
+
+    listing = client.get(f'/api/alarm-rules?account={ACCT}',
+                         headers=admin_headers).get_json()
+    assert listing['data']['pagination']['total'] == 2
+    by_id = {r['alarm_id']: r for r in listing['data']['items']}
+    assert by_id['rule-fake002']['enabled'] is False
+    assert by_id['rule-fake002']['namespace'] == 'acs_rds_dashboard'
+    assert 'raw_json' not in by_id['rule-fake001']      # raw 不回显
+
+    # namespace / enabled / keyword 过滤
+    filtered = client.get(f'/api/alarm-rules?account={ACCT}&namespace=acs_rds_dashboard',
+                          headers=admin_headers).get_json()
+    assert filtered['data']['pagination']['total'] == 1
+    only_enabled = client.get(f'/api/alarm-rules?account={ACCT}&enabled=true',
+                              headers=admin_headers).get_json()
+    assert only_enabled['data']['pagination']['total'] == 1
+    by_keyword = client.get(f'/api/alarm-rules?account={ACCT}&keyword=fake002',
+                            headers=admin_headers).get_json()
+    assert by_keyword['data']['pagination']['total'] == 1
+
+
+def test_replace_semantics_on_resync(client, admin_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('rule-a'), make_rule('rule-b')],
+        associations=[make_assoc('rule-a', 'i-fake1', 'INSTANCE')])
+    body = post_sync(client, admin_headers, ACCT)
+    wait_sync(client, admin_headers, body['data']['id'])
+
+    # 第二次同步只剩 1 条规则 → 旧规则与旧关联整替消失
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('rule-b')],
+        associations=[make_assoc('rule-b', 'i-fake2', 'INSTANCE')])
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync2 = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync2['status'] == 'success'
+    assert sync2['rule_count'] == 1
+    assert sync2['scope_counts'] == {'INSTANCE': 1}
+
+    listing = client.get(f'/api/alarm-rules?account={ACCT}',
+                         headers=admin_headers).get_json()
+    assert listing['data']['pagination']['total'] == 1
+    assert listing['data']['items'][0]['alarm_id'] == 'rule-b'
+
+
+def test_zero_rules_success_with_warning(client, admin_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_alarm_data(rules=[], associations=[])
+    body = post_sync(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['rule_count'] == 0
+    assert 'permission' in sync['warning']
+
+
+def test_parse_error_rows_produce_warning(client, admin_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('rule-fake001')],
+        associations=[make_assoc('rule-fake001', 'i-fake1', 'INSTANCE'),
+                      make_assoc('rule-fake001', None, 'PARSE_ERROR')])
+    body = post_sync(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['scope_counts'] == {'INSTANCE': 1, 'PARSE_ERROR': 1}
+    assert 'PARSE_ERROR' in sync['warning']
+
+
+def test_sync_failed_on_adapter_error(client, admin_headers, aliyun_account, patched_cid):
+    def boom():
+        raise RuntimeError('cid said no')
+
+    patched_cid['fetch'] = boom
+    body = post_sync(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'failed'
+    assert 'cid said no' in sync['error']
+
+
+def test_cancel_marks_failed(client, admin_headers, aliyun_account, patched_cid):
+    gate = threading.Event()
+
+    def slow_fetch():
+        gate.wait(timeout=10)
+        return make_alarm_data(rules=[make_rule('rule-late')])
+
+    patched_cid['fetch'] = slow_fetch
+    try:
+        body = post_sync(client, admin_headers, ACCT)
+        sync_id = body['data']['id']
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            data = client.get(f'/api/alarm-rules/syncs/{sync_id}',
+                              headers=admin_headers).get_json()['data']
+            if data['status'] == 'running':
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail('sync never entered running')
+
+        resp = client.post(f'/api/alarm-rules/syncs/{sync_id}/cancel', headers=admin_headers)
+        assert resp.status_code == 200
+        assert resp.get_json()['data']['cancel_requested'] is True
+
+        gate.set()
+        sync = wait_sync(client, admin_headers, sync_id)
+        assert sync['status'] == 'failed'
+        assert sync['error'] == 'cancelled by user'
+    finally:
+        gate.set()
+
+
+def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, patched_cid):
+    gate = threading.Event()
+
+    def slow_fetch():
+        gate.wait(timeout=10)
+        return make_alarm_data()
+
+    patched_cid['fetch'] = slow_fetch
+    try:
+        post_sync(client, admin_headers, ACCT)
+        post_sync(client, admin_headers, ACCT, expect=409)
+    finally:
+        gate.set()
+
+
+# ---------------------------------------------------------------------------
+# 入参与权限
+# ---------------------------------------------------------------------------
+
+def test_sync_unsupported_provider_rejected(client, admin_headers, tencent_account):
+    body = post_sync(client, admin_headers, ACCT_UNSUPPORTED, expect=400)
+    assert body['code'] == 'Validation_Error'
+    assert 'not yet available' in body['message']
+
+
+def test_sync_unknown_account_404(client, admin_headers):
+    body = post_sync(client, admin_headers, 'no-such-account', expect=404)
+    assert body['code'] == 'Resource_Not_Found'
+
+
+def test_sync_requires_oper_role(client, user_headers, aliyun_account):
+    resp = client.post('/api/alarm-rules/sync', json={'account': ACCT}, headers=user_headers)
+    assert resp.status_code == 403
+
+
+def test_sync_allows_oper_role(client, oper_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_alarm_data(rules=[make_rule('rule-fake001')])
+    body = post_sync(client, oper_headers, ACCT)
+    sync = wait_sync(client, oper_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+
+
+def test_list_rules_unknown_account_404(client, admin_headers):
+    resp = client.get('/api/alarm-rules?account=no-such-account', headers=admin_headers)
+    assert resp.status_code == 404
+
+
+def test_endpoints_require_auth(client):
+    assert client.post('/api/alarm-rules/sync', json={'account': 'x'}).status_code == 401
+    assert client.get('/api/alarm-rules/syncs').status_code == 401
+    assert client.get('/api/alarm-rules?account=x').status_code == 401

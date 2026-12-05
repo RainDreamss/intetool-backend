@@ -14,6 +14,8 @@ import pandas as pd
 import pytest
 
 from app.services.cid_data_service import (
+    _aliyun_normalize_associations,
+    _aliyun_normalize_rule,
     _aliyun_normalize_resource,
     _clean,
     _counts_df_to_rows,
@@ -21,6 +23,7 @@ from app.services.cid_data_service import (
     _is_null,
     _normalize_tags,
     _parse_cloud_datetime,
+    _to_bool,
 )
 
 
@@ -167,3 +170,94 @@ class TestCountsDfToRows:
     @pytest.mark.parametrize("df", [None, pd.DataFrame()])
     def test_empty(self, df):
         assert _counts_df_to_rows(df) == []
+
+
+class TestToBool:
+    @pytest.mark.parametrize("v", [True, 1, 1.0, 'true', 'TRUE', 'enabled', 'on', 'yes'])
+    def test_truthy(self, v):
+        assert _to_bool(v) is True
+
+    @pytest.mark.parametrize("v", [False, 0, 0.0, 'false', 'disabled', 'off', 'no'])
+    def test_falsy(self, v):
+        assert _to_bool(v) is False
+
+    @pytest.mark.parametrize("v", [None, float('nan'), pd.NA, 'maybe', object()])
+    def test_unrecognized_gives_none(self, v):
+        assert _to_bool(v) is None
+
+
+class TestAliyunNormalizeRule:
+    def test_full_record(self):
+        row = _aliyun_normalize_rule({
+            'RuleId': 'rule-fake001',
+            'RuleName': 'cpu-alert',
+            'Namespace': 'acs_ecs_dashboard',
+            'ProductCategory': 'ecs',
+            'EnableState': True,
+            'SourceType': 'METRIC',
+            'SendOK': True,          # 键名大小写特殊（非 SendOk），只进 raw
+        })
+        assert row['alarm_id'] == 'rule-fake001'
+        assert row['alarm_name'] == 'cpu-alert'
+        assert row['namespace'] == 'acs_ecs_dashboard'
+        assert row['product_category'] == 'ecs'
+        assert row['enabled'] is True
+        assert row['rule_type_raw'] == 'METRIC'
+        assert row['regions'] == []          # 阿里规则无地域字段
+        assert row['raw']['SendOK'] is True
+
+    def test_missing_keys_become_none(self):
+        row = _aliyun_normalize_rule({'RuleId': 'rule-fake002'})
+        assert row['alarm_name'] is None
+        assert row['namespace'] is None
+        assert row['enabled'] is None
+        assert row['rule_type_raw'] is None
+
+
+class TestAliyunNormalizeAssociations:
+    def _df(self, rows):
+        return pd.DataFrame(rows)
+
+    def test_scope_passthrough_and_all_row_kept(self):
+        df = self._df([
+            {'alarm_id': 'r1', 'resource_id': 'i-fake1', 'scope': 'INSTANCE',
+             'Namespace': 'acs_ecs_dashboard'},
+            {'alarm_id': 'r2', 'resource_id': None, 'scope': 'ALL',
+             'Namespace': 'acs_rds_dashboard'},
+        ])
+        out = _aliyun_normalize_associations(df)
+        assert len(out) == 2
+        instance = next(r for r in out if r['scope'] == 'INSTANCE')
+        assert instance['resource_id'] == 'i-fake1'
+        assert instance['namespace'] == 'acs_ecs_dashboard'
+        all_row = next(r for r in out if r['scope'] == 'ALL')
+        assert all_row['resource_id'] is None       # ALL 行保留，resource_id NULL
+
+    def test_nan_resource_id_and_scope(self):
+        df = self._df([{'alarm_id': 'r1', 'resource_id': float('nan'),
+                        'scope': float('nan'), 'Namespace': 'ns'}])
+        out = _aliyun_normalize_associations(df)
+        assert out[0]['resource_id'] is None
+        assert out[0]['scope'] == 'PARSE_ERROR'     # scope 缺失归安全侧
+
+    def test_dedup_same_triple(self):
+        df = self._df([
+            {'alarm_id': 'r1', 'resource_id': 'i-fake1', 'scope': 'INSTANCE'},
+            {'alarm_id': 'r1', 'resource_id': 'i-fake1', 'scope': 'INSTANCE'},
+        ])
+        assert len(_aliyun_normalize_associations(df)) == 1
+
+    def test_rows_without_alarm_id_skipped(self):
+        df = self._df([{'alarm_id': float('nan'), 'resource_id': 'i-fake1',
+                        'scope': 'INSTANCE'}])
+        assert _aliyun_normalize_associations(df) == []
+
+    def test_numeric_alarm_id_cast_to_str(self):
+        df = self._df([{'alarm_id': 123.0, 'resource_id': 456.0, 'scope': 'INSTANCE'}])
+        out = _aliyun_normalize_associations(df)
+        assert out[0]['alarm_id'] == '123'          # float64 退化不得产出 "123.0"
+        assert out[0]['resource_id'] == '456'
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _aliyun_normalize_associations(df) == []

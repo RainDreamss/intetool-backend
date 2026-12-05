@@ -36,6 +36,8 @@ cd intetool-backend
 - `test_task_runner.py`：后台任务基建（app context 注入、去重与释放、on_crash 兜底、崩溃恢复标记）
 - `test_cid_data_service.py`：CID 归一化纯逻辑（判空陷阱 / ID float64 退化 / 列漂移缺键 / tags 双风格 / 时间多形态），tests/unit 层首批用例
 - `test_cloud_resource.py`：云资产清单模块冒烟——monkeypatch CID 适配层后走真实任务线程 + 临时 SQLite 全链路（同步成功/partial/假 0 failed/gone 软删/取消/重复提交 409/角色与鉴权）
+- `test_alarm_rule.py`：告警规则模块冒烟——同上模式（delete-and-replace 整替语义/scope 计数/0 规则与 PARSE_ERROR warning/取消/409/角色与鉴权）
 - `integration/test_cloud_resource_aliyun.py`：真实阿里云资产同步冒烟（需 ALIYUN_ACCESS_KEY/SECRET_KEY 环境变量，缺失自动 skip；断言只用计数与状态，不落盘真实资源数据）
+- `integration/test_alarm_rule_aliyun.py`：真实阿里云 CMS 规则同步冒烟（同上约定；0 规则合法但必须带权限提示 warning）
 
 待补计划见 TODO.md（本地文件，不入仓库）。
