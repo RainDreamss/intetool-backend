@@ -54,12 +54,12 @@
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |------|------|:----:|------|------|
 | `page` | int | ❌ | 1 | 页码，≥ 1 |
-| `page_size` | int | ❌ | 20 | 每页数量，≥ 1，**上限 100**（超出自动截断为 100） |
+| `per_page` | int | ❌ | 20 | 每页数量，1–100（历史参数名 `page_size` 已废弃，2026-12-07 起统一为 `per_page`） |
 | `op_group` | string | ❌ | — | 按组名过滤 |
 | `owner` | string | ❌ | — | 按负责人过滤 |
 | `backup_oper` | string | ❌ | — | 按备份负责人过滤 |
 
-> `page` / `page_size` 传非正整数或非数字 → 400 `Invalid_Params`。
+> `page` / `per_page` 传非正整数、非数字或超上限 → 400 `Validation_Error`（pydantic 结构化 `data.errors`，与其他分页接口一致）。
 
 **Response**:
 
@@ -154,7 +154,7 @@
 
 ```bash
 # 列表（按负责人过滤）
-curl "http://<host>:5000/api/oper-groups?owner=张三&page=1&page_size=50"
+curl "http://<host>:5000/api/oper-groups?owner=张三&page=1&per_page=50"
 
 # 创建
 curl -X POST http://<host>:5000/api/oper-groups \
@@ -176,7 +176,7 @@ curl -X DELETE http://<host>:5000/api/oper-groups/1002 \
 | 写操作缺少 JSON body | 400 | `Invalid_Request` |
 | PUT 未提供任何可更新字段 | 400 | `Invalid_Request` |
 | 参数校验失败（gid ≤ 0、名称超长等） | 400 | `Validation_Error` |
-| 分页参数非法 | 400 | `Invalid_Params` |
+| 分页参数非法（非数字 / <1 / per_page>100） | 400 | `Validation_Error` |
 | 未携带 / 无效 Token（写操作） | 401 | `Missing_Token` / `Invalid_Token` |
 | 角色为 guest | 403 | `Insufficient_Permissions` |
 | gid / op_group 已存在 | 409 | `Conflict` |

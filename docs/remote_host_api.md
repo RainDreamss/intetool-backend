@@ -50,13 +50,13 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 
 ```json
 {
-  "records": [ { "ip": "10.0.0.5", "hostname": "db01.example.com" } ],
-  "pagination": { "page": 1, "page_size": 100, "total_lines": 1234, "total_pages": 13 }
+  "items": [ { "ip": "10.0.0.5", "hostname": "db01.example.com" } ],
+  "pagination": { "page": 1, "per_page": 100, "total": 1234, "total_pages": 13 }
 }
 ```
 
-- `records[]`: 每行为一条记录，`hostname` 只取该行**第一个主机名**（忽略别名）
-- `pagination.page_size`: 默认 100，上限 **500**（超出自动截断）；`page` 最小 1（非法值静默取默认）
+- `items[]`: 每行为一条记录，`hostname` 只取该行**第一个主机名**（忽略别名）
+- `pagination.per_page`: 默认 100，上限 **500**（超出自动截断）；`page` 最小 1（非法值静默取默认）
 
 ### 0.4 raw_data 输入格式（bulk-add / bulk-delete）
 
@@ -158,10 +158,10 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - **权限**: 🔑 `oper` / `admin`
 - **Body**:
   ```json
-  { "host_id": 3, "page": 1, "page_size": 100 }
+  { "host_id": 3, "page": 1, "per_page": 100 }
   ```
-- **说明**: 过滤注释行与空行后按行分页（`page_size` 默认 100，上限 500）
-- **Response**: `data` 结构见 0.3；`total_lines` 为有效行总数
+- **说明**: 过滤注释行与空行后按行分页（`per_page` 默认 100，上限 500）
+- **Response**: `data` 结构见 0.3；`total` 为有效行总数
 
 ### 7. 批量添加 hosts 记录
 
@@ -221,7 +221,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - **权限**: 🔑 所有已登录角色
 - **Body**:
   ```json
-  { "host_id": 3, "ip": "192.168.1.", "hostname": "web01", "base_domain": "example.com", "fuzzy": true, "page": 1, "page_size": 100 }
+  { "host_id": 3, "ip": "192.168.1.", "hostname": "web01", "base_domain": "example.com", "fuzzy": true, "page": 1, "per_page": 100 }
   ```
 
 | 参数 | 类型 | 必填 | 说明 |
@@ -231,7 +231,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 | `hostname` | string | 二选一 | 主机名；提供 `base_domain` 时按 `hostname.base_domain` 匹配 |
 | `base_domain` | string | ❌ | 拼接基础域名 |
 | `fuzzy` | bool | ❌ | 默认 false。见下方匹配规则 |
-| `page` / `page_size` | int | ❌ | 默认 1 / 100（上限 500） |
+| `page` / `per_page` | int | ❌ | 默认 1 / 100（上限 500） |
 
 **匹配规则**（服务端拉取全部有效行后内存过滤，IP 与 hostname 条件为 **AND** 关系）:
 
@@ -240,7 +240,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 | `ip` | 行 IP 字段完全相等 | 行 IP 以 `ip` 为前缀 |
 | `hostname` | 行内**任一**主机名/别名字段与目标完全相等 | 行内任一主机名/别名字段**包含**目标子串 |
 
-- **Response**: `data` 结构见 0.3（`total_lines` 为命中行数）
+- **Response**: `data` 结构见 0.3（`total` 为命中行数）
 
 ### 10. 批量搜索 hosts 记录
 
@@ -249,7 +249,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - **权限**: 🔑 `oper` / `admin`
 - **Body**:
   ```json
-  { "host_id": 3, "ip_list": ["192.168.1.10", "10.0.0.5"], "hostname_list": ["web01", "db"], "base_domain": "example.com", "fuzzy": false, "page": 1, "page_size": 100 }
+  { "host_id": 3, "ip_list": ["192.168.1.10", "10.0.0.5"], "hostname_list": ["web01", "db"], "base_domain": "example.com", "fuzzy": false, "page": 1, "per_page": 100 }
   ```
 
 | 参数 | 类型 | 必填 | 说明 |
@@ -257,7 +257,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 | `host_id` | int | ✅ | 缺失 → 400 `Missing_Params` |
 | `ip_list` | list[str] | 二选一 | 与 `hostname_list` 至少提供一个，否则 400 `Validation_Error` |
 | `hostname_list` | list[str] | 二选一 | 同上；`base_domain` 对列表内每个主机名生效 |
-| `base_domain` / `fuzzy` / `page` / `page_size` | — | ❌ | 语义同接口 9 |
+| `base_domain` / `fuzzy` / `page` / `per_page` | — | ❌ | 语义同接口 9 |
 
 - **匹配规则**: 行命中 `ip_list` 中**任一** IP，且命中 `hostname_list` 中**任一**主机名（AND 关系；单侧未提供时该侧视为全命中）；精确/模糊语义同接口 9
 - **Response**: `data` 结构见 0.3，合并所有命中结果统一分页
@@ -271,7 +271,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 curl -X POST http://<host>:5000/api/remotehosts/read \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
-  -d '{"host_id": 3, "page": 1, "page_size": 200}'
+  -d '{"host_id": 3, "page": 1, "per_page": 200}'
 
 # 批量添加（自动拼接域名）
 curl -X POST http://<host>:5000/api/remotehosts/bulk-add \

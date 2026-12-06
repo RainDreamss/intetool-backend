@@ -115,14 +115,14 @@ def read_remote_hosts():
 
     host_id = data['host_id']
     page = _safe_int(data.get('page'), default=1)
-    page_size = _safe_int(data.get('page_size'), default=100, max_val=500)
+    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
 
     operator_id = getattr(request, 'current_user_id', None)
 
     result = RemoteHostService.read_hosts(
         host_id=host_id,
         page=page,
-        page_size=page_size,
+        per_page=per_page,
         operator_id=operator_id,
     )
     return api_response(data=result)
@@ -196,7 +196,7 @@ def search_remote_hosts():
     base_domain = data.get('base_domain')
     fuzzy = bool(data.get('fuzzy', False))
     page = _safe_int(data.get('page'), default=1)
-    page_size = _safe_int(data.get('page_size'), default=100, max_val=500)
+    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
 
     operator_id = getattr(request, 'current_user_id', None)
 
@@ -207,7 +207,7 @@ def search_remote_hosts():
         base_domain=base_domain,
         fuzzy=fuzzy,
         page=page,
-        page_size=page_size,
+        per_page=per_page,
         operator_id=operator_id,
     )
     return api_response(code='success', data=result)
@@ -229,7 +229,7 @@ def batch_search_remote_hosts():
     base_domain = data.get('base_domain')
     fuzzy = bool(data.get('fuzzy', False))
     page = _safe_int(data.get('page'), default=1)
-    page_size = _safe_int(data.get('page_size'), default=100, max_val=500)
+    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
 
     # 参数校验：至少提供 ip_list 或 hostname_list
     if not ip_list and not hostname_list:
@@ -244,7 +244,7 @@ def batch_search_remote_hosts():
         base_domain=base_domain,
         fuzzy=fuzzy,
         page=page,
-        page_size=page_size,
+        per_page=per_page,
         operator_id=operator_id,
     )
     return api_response(code='success', data=result)

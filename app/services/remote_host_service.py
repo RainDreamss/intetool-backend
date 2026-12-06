@@ -98,12 +98,12 @@ class RemoteHostService:
     def read_hosts(
         host_id: int,
         page: int = 1,
-        page_size: int = 100,
+        per_page: int = 100,
         operator_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         MAX_PAGE_SIZE = 500
         page = max(1, page)
-        page_size = min(max(1, page_size), MAX_PAGE_SIZE)
+        per_page = min(max(1, per_page), MAX_PAGE_SIZE)
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
@@ -116,8 +116,8 @@ class RemoteHostService:
                 total_lines_str = stdout.read().decode('utf-8').strip()
                 total_lines = int(total_lines_str) if total_lines_str.isdigit() else 0
 
-                start_line = (page - 1) * page_size + 1
-                end_line = start_line + page_size - 1
+                start_line = (page - 1) * per_page + 1
+                end_line = start_line + per_page - 1
 
                 if start_line > total_lines:
                     records = []
@@ -127,7 +127,7 @@ class RemoteHostService:
                     content = stdout.read().decode('utf-8')
                     records = parse_hosts_content(content)
 
-                total_pages = math.ceil(total_lines / page_size) if page_size > 0 else 0
+                total_pages = math.ceil(total_lines / per_page) if per_page > 0 else 0
 
                 if operator_id is not None:
                     log_user_action(
@@ -138,16 +138,16 @@ class RemoteHostService:
                             'host': host_info['host'],
                             'username': host_info['username'],
                             'page': page,
-                            'page_size': page_size
+                            'per_page': per_page
                         }
                     )
 
                 return {
-                    "records": records,
+                    "items": records,
                     "pagination": {
                         "page": page,
-                        "page_size": page_size,
-                        "total_lines": total_lines,
+                        "per_page": per_page,
+                        "total": total_lines,
                         "total_pages": total_pages
                     }
                 }
@@ -356,12 +356,12 @@ class RemoteHostService:
         base_domain: Optional[str] = None,
         fuzzy: bool = False,
         page: int = 1,
-        page_size: int = 100,
+        per_page: int = 100,
         operator_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         MAX_PAGE_SIZE = 500
         page = max(1, page)
-        page_size = min(max(1, page_size), MAX_PAGE_SIZE)
+        per_page = min(max(1, per_page), MAX_PAGE_SIZE)
 
         if not ip and not hostname:
             raise ValidationError("Please provide at least one of 'ip' or 'hostname' as a query condition")
@@ -417,12 +417,12 @@ class RemoteHostService:
                         matched_lines.append(line)
 
                 total_lines = len(matched_lines)
-                start_idx = (page - 1) * page_size
-                end_idx = start_idx + page_size
+                start_idx = (page - 1) * per_page
+                end_idx = start_idx + per_page
                 paginated_lines = matched_lines[start_idx:end_idx]
 
                 records = parse_hosts_content('\n'.join(paginated_lines))
-                total_pages = math.ceil(total_lines / page_size) if page_size > 0 else 0
+                total_pages = math.ceil(total_lines / per_page) if per_page > 0 else 0
 
                 if operator_id is not None:
                     log_user_action(
@@ -437,16 +437,16 @@ class RemoteHostService:
                             'base_domain': base_domain,
                             'fuzzy': fuzzy,
                             'page': page,
-                            'page_size': page_size
+                            'per_page': per_page
                         }
                     )
 
                 return {
-                    "records": records,
+                    "items": records,
                     "pagination": {
                         "page": page,
-                        "page_size": page_size,
-                        "total_lines": total_lines,
+                        "per_page": per_page,
+                        "total": total_lines,
                         "total_pages": total_pages
                     }
                 }
@@ -635,12 +635,12 @@ class RemoteHostService:
         base_domain: Optional[str] = None,
         fuzzy: bool = False,
         page: int = 1,
-        page_size: int = 100,
+        per_page: int = 100,
         operator_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         MAX_PAGE_SIZE = 500
         page = max(1, page)
-        page_size = min(max(1, page_size), MAX_PAGE_SIZE)
+        per_page = min(max(1, per_page), MAX_PAGE_SIZE)
 
         if not ip_list and not hostname_list:
             raise ValidationError("At least one of 'ip_list' or 'hostname_list' must be provided")
@@ -721,12 +721,12 @@ class RemoteHostService:
                         matched_lines.append(line)
 
                 total_lines = len(matched_lines)
-                start_idx = (page - 1) * page_size
-                end_idx = start_idx + page_size
+                start_idx = (page - 1) * per_page
+                end_idx = start_idx + per_page
                 paginated_lines = matched_lines[start_idx:end_idx]
 
                 records = parse_hosts_content('\n'.join(paginated_lines))
-                total_pages = math.ceil(total_lines / page_size) if page_size > 0 else 0
+                total_pages = math.ceil(total_lines / per_page) if per_page > 0 else 0
 
                 if operator_id is not None:
                     log_user_action(
@@ -741,16 +741,16 @@ class RemoteHostService:
                             'base_domain': base_domain,
                             'fuzzy': fuzzy,
                             'page': page,
-                            'page_size': page_size
+                            'per_page': per_page
                         }
                     )
 
                 return {
-                    "records": records,
+                    "items": records,
                     "pagination": {
                         "page": page,
-                        "page_size": page_size,
-                        "total_lines": total_lines,
+                        "per_page": per_page,
+                        "total": total_lines,
                         "total_pages": total_pages
                     }
                 }

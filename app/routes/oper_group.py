@@ -4,6 +4,7 @@ from app.schemas.oper_group_schema import (
     OperGroupCreateRequest,
     OperGroupUpdateRequest
 )
+from app.schemas.common_schema import PaginationQuery
 from app.services.oper_group_service import OperGroupService
 from app.services.auth_service import require_auth, require_role
 from app.utils.api_response import api_response, api_response_pagination
@@ -17,17 +18,10 @@ bp = Blueprint('oper_group', __name__, url_prefix='/api')
 
 @bp.route('/oper-groups', methods=['GET'])
 def list_oper_groups():
-    # 查询参数校验：统一抛 ValidationError，由全局 handler 渲染为 400
-    # 注意：查询参数名仍是 page_size（历史契约），响应外壳已统一为标准分页结构。
-    # 原实现是「自抛自捕」：try 内 raise ValueError 又被自己的 except 捕获，
-    # 现拆成两条独立路径，语义更清晰。
-    try:
-        page = int(request.args.get('page', 1))
-        per_page = min(int(request.args.get('page_size', 20)), 100)
-    except (ValueError, TypeError):
-        raise ValidationError('page and page_size must be positive integers')
-    if page < 1 or per_page < 1:
-        raise ValidationError('page and page_size must be positive integers')
+    # 分页参数走 PaginationQuery（与 users / mailboxes 等模块统一契约）：
+    # page ≥ 1、per_page 1-100，非法/超限由全局 handler 渲染 pydantic 结构化 400。
+    # 历史参数名 page_size 已废弃（2026-12-07 分页契约统一批次）。
+    pagination = PaginationQuery(**request.args)
 
     op_group = request.args.get('op_group')
     owner = request.args.get('owner')
@@ -37,14 +31,14 @@ def list_oper_groups():
         op_group=op_group,
         owner=owner,
         backup_oper=backup_oper,
-        page=page,
-        per_page=per_page
+        page=pagination.page,
+        per_page=pagination.per_page
     )
     return api_response_pagination(
         items=groups,
         total=total,
-        page=page,
-        per_page=per_page
+        page=pagination.page,
+        per_page=pagination.per_page
     )
 
 

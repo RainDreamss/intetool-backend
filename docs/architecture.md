@@ -65,7 +65,7 @@ models（app/models/*.py）        模型层：flask_sqlalchemy Model 定义（O
 { "code": "success", "message": "Success", "data": {}, "trace_id": "5941dff21377" }
 ```
 
-- 分页接口用 `api_response_pagination`，`data` 内为 `{ items, pagination }`（个别老模块结构略有差异，以各自文档为准）。
+- 分页接口统一为 `data` 内 `{ items, pagination{page, per_page, total, total_pages} }`（2026-12-07 起全模块一致，含 remotehosts 的 hosts 条目接口；查询/请求体分页参数统一命名 `page` / `per_page`）。
 - 完整错误码表见 [`docs/README.md`](README.md#四通用约定)。
 
 ### 3.2 异常体系（`app/exceptions.py` + 全局错误处理器）
