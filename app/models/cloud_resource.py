@@ -10,10 +10,11 @@
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import (Boolean, Column, DateTime, Index, Integer, String,
+from sqlalchemy import (Boolean, Column, Index, Integer, String,
                         Text, UniqueConstraint)
 
 from app import db
+from app.models.base import DateTime6
 from app.utils.task_runner import register_task_entity
 
 
@@ -50,9 +51,9 @@ class ResourceSync(db.Model):
     summary_by_region = Column(Text)
 
     created_by = Column(Integer)                  # user id
-    created_at = Column(DateTime, nullable=False, default=_utcnow)
-    started_at = Column(DateTime)
-    finished_at = Column(DateTime)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    started_at = Column(DateTime6)
+    finished_at = Column(DateTime6)
 
     def __repr__(self):
         return f"<ResourceSync(id={self.id}, account='{self.account_en_name}', status='{self.status}')>"
@@ -87,15 +88,15 @@ class CloudResource(db.Model):
     # 云原生状态（华为 provisioning_state 等，profile 状态排除用）；多数云为 NULL
     status_native = Column(String(64))
     # 资源创建时间：各云格式尽力解析为 naive UTC，解析失败置 NULL（原文保留在 raw_json）
-    created_at_resource = Column(DateTime)
+    created_at_resource = Column(DateTime6)
     tags_json = Column(Text)                      # [{"key": ..., "value": ...}] 归一小写键
     raw_json = Column(Text)                       # 云原生字段全量
 
     status = Column(String(16), nullable=False, default='active')  # active / gone
     first_seen_sync_id = Column(Integer)
     last_seen_sync_id = Column(Integer)
-    first_seen_at = Column(DateTime, nullable=False, default=_utcnow)
-    last_seen_at = Column(DateTime, nullable=False, default=_utcnow)
+    first_seen_at = Column(DateTime6, nullable=False, default=_utcnow)
+    last_seen_at = Column(DateTime6, nullable=False, default=_utcnow)
 
     def __repr__(self):
         return f"<CloudResource(id={self.id}, rid='{self.resource_id}', type='{self.resource_type}', status='{self.status}')>"

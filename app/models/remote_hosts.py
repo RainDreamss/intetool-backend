@@ -1,6 +1,7 @@
 # app/models/remote_hosts.py
 
 from app import db
+from app.models.base import DateTime6
 from datetime import datetime, timezone
 from sqlalchemy import Index
 from app.utils.crypto import encrypt, decrypt  # 假设你有这个工具模块（见下方说明）
@@ -14,9 +15,9 @@ class RemoteHost(db.Model):
     username = db.Column(db.String(100), nullable=False)
     _password = db.Column("password", db.String(256), nullable=False, comment="加密后的密码")
     remark = db.Column(db.Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = db.Column(DateTime6, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(
-        db.DateTime,
+        DateTime6,
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc)
     )

@@ -12,10 +12,11 @@
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import (Boolean, Column, DateTime, Index, Integer, String,
+from sqlalchemy import (Boolean, Column, Index, Integer, String,
                         Text, UniqueConstraint)
 
 from app import db
+from app.models.base import DateTime6
 from app.utils.task_runner import register_task_entity
 
 
@@ -46,8 +47,8 @@ class ScanProfile(db.Model):
     config_json = Column(Text, nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
     created_by = Column(Integer)
-    created_at = Column(DateTime, nullable=False, default=_utcnow)
-    updated_at = Column(DateTime, nullable=False, default=_utcnow, onupdate=_utcnow)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime6, nullable=False, default=_utcnow, onupdate=_utcnow)
 
     def __repr__(self):
         return f"<ScanProfile(id={self.id}, name='{self.name}', provider='{self.provider}', account='{self.account_en_name}')>"
@@ -80,9 +81,9 @@ class Scan(db.Model):
     stats_json = Column(Text)                       # 分类计数 + 按类型分组（见 service）
 
     created_by = Column(Integer)
-    created_at = Column(DateTime, nullable=False, default=_utcnow)
-    started_at = Column(DateTime)
-    finished_at = Column(DateTime)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    started_at = Column(DateTime6)
+    finished_at = Column(DateTime6)
 
     def __repr__(self):
         return f"<Scan(id={self.id}, account='{self.account_en_name}', status='{self.status}')>"

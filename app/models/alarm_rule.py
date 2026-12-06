@@ -17,10 +17,11 @@ TAG / GROUP / GLOBAL_DIMENSION / PARSE_ERROR），各云差异全部在适配层
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import (Boolean, Column, DateTime, Index, Integer, String,
+from sqlalchemy import (Boolean, Column, Index, Integer, String,
                         Text, UniqueConstraint)
 
 from app import db
+from app.models.base import DateTime6
 from app.utils.task_runner import register_task_entity
 
 
@@ -55,9 +56,9 @@ class AlarmRuleSync(db.Model):
     scope_counts_json = Column(Text)              # {"INSTANCE": n, "ALL": n, ...}
 
     created_by = Column(Integer)
-    created_at = Column(DateTime, nullable=False, default=_utcnow)
-    started_at = Column(DateTime)
-    finished_at = Column(DateTime)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    started_at = Column(DateTime6)
+    finished_at = Column(DateTime6)
 
     def __repr__(self):
         return f"<AlarmRuleSync(id={self.id}, account='{self.account_en_name}', status='{self.status}')>"

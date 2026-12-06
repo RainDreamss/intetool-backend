@@ -2,6 +2,7 @@
 # from flask_sqlalchemy import SQLAlchemy
 from passlib.hash import pbkdf2_sha256
 from app import db
+from app.models.base import DateTime6
 from datetime import datetime,timezone
 
 def utcnow():
@@ -18,9 +19,9 @@ class User(db.Model):
     role = db.Column(db.String(80), nullable=False)
     email = db.Column(db.String(256), nullable=True)
     descript = db.Column(db.String(256), nullable=True)
-    created_at = db.Column(db.DateTime, default=utcnow)
-    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
-    last_login_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(DateTime6, default=utcnow)
+    updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
+    last_login_at = db.Column(DateTime6, nullable=True)
     is_active = db.Column(db.Boolean, default=True)
 
     def set_password(self, password):

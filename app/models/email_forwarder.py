@@ -1,5 +1,6 @@
 # app/models/email_forwarder.py
 from app import db
+from app.models.base import DateTime6
 from datetime import datetime, timezone
 from sqlalchemy.dialects.mysql import JSON  # 添加导入
 from app.utils.crypto import encrypt, decrypt
@@ -22,7 +23,7 @@ class NotificationBot(db.Model):
     _url = db.Column("url", db.String(1000), nullable=False, comment='Webhook URL（加密存储）')
     _secret = db.Column("secret", db.String(512), nullable=True, comment='Signing secret（加密存储，可选）')
     max_message_bytes = db.Column(db.Integer,nullable=False,default=2500,comment='Max message payload size in bytes (UTF-8 encoded JSON), e.g., DingTalk safe limit ~12000')
-    created_at = db.Column(db.DateTime, default=utcnow)
+    created_at = db.Column(DateTime6, default=utcnow)
 
     # 反向关系：一个机器人可被多个转发规则使用
     forward_rules = db.relationship("ForwardRule", back_populates="bot")
@@ -54,7 +55,7 @@ class ShieldRule(db.Model):
     __bind_key__ = 'InteTool'
 
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
-    end_time = db.Column(db.DateTime, nullable=False)
+    end_time = db.Column(DateTime6, nullable=False)
     from_contain = db.Column(db.Text)
     from_not_contain = db.Column(db.Text)
     to_contain = db.Column(db.Text)
@@ -67,8 +68,8 @@ class ShieldRule(db.Model):
     body_not_contain = db.Column(db.Text)
     is_active = db.Column(db.Boolean, default=True)
     mailbox_id = db.Column(db.Integer, db.ForeignKey('mailbox_accounts.id'), nullable=False)
-    created_at = db.Column(db.DateTime, default=utcnow)
-    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
+    created_at = db.Column(DateTime6, default=utcnow)
+    updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
         db.Index('ix_shield_rules_mailbox_id', 'mailbox_id'),
@@ -118,8 +119,8 @@ class ForwardRule(db.Model):
     bot_id = db.Column(db.Integer, db.ForeignKey('notification_bots.id'), nullable=False)
     bot = db.relationship("NotificationBot", back_populates="forward_rules")
 
-    created_at = db.Column(db.DateTime, default=utcnow)
-    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
+    created_at = db.Column(DateTime6, default=utcnow)
+    updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         return f"<ForwardRule(id={self.id}, name='{self.rule_name}', order={self.exec_order})>"
@@ -143,9 +144,9 @@ class MailboxAccount(db.Model):
 
     # 状态控制
     is_active = db.Column(db.Boolean, default=True, comment='是否启用该邮箱监控')
-    last_check_at = db.Column(db.DateTime, nullable=True, comment='上次检查时间')
-    created_at = db.Column(db.DateTime, default=utcnow)
-    updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow)
+    last_check_at = db.Column(DateTime6, nullable=True, comment='上次检查时间')
+    created_at = db.Column(DateTime6, default=utcnow)
+    updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
 
     def __repr__(self):
         return f"<MailboxAccount(id={self.id}, email='{self.email_address}', server='{self.imap_server}')>"
