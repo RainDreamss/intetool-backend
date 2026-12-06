@@ -34,6 +34,14 @@ from app.schemas.email_forwarder_schema import (
 from app.utils.audit_logger import log_user_action  # ← 复用这个函数
 from app.exceptions import ConflictError, ResourceNotFoundError
 
+# 审计日志 details 脱敏：这些字段绝不明文落日志（库内已加密，日志不能成为旁路泄漏）
+_SENSITIVE_KEYS = {'imap_password', 'secret', 'password', 'ak', 'sk'}
+
+
+def _mask_sensitive(data: dict) -> dict:
+    return {k: ('***' if k in _SENSITIVE_KEYS and v is not None else v)
+            for k, v in data.items()}
+
 
 class EmailForwarderService:
 
@@ -53,7 +61,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_mailbox',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
@@ -62,7 +70,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_mailbox',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -131,7 +139,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='mailbox',
                 target_id=mailbox_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
@@ -142,7 +150,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='mailbox',
                 target_id=mailbox_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -194,7 +202,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_forward_rule',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
@@ -203,7 +211,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_forward_rule',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -272,7 +280,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='forward_rule',
                 target_id=rule_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error='Update caused DB constraint violation'
             )
@@ -283,7 +291,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='forward_rule',
                 target_id=rule_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -335,7 +343,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_shield_rule',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -406,7 +414,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='shield_rule',
                 target_id=rule_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -475,15 +483,25 @@ class EmailForwarderService:
         request: CreateNotificationBotRequest
     ) -> NotificationBotResponse:
         data = request.model_dump()
+        if data['url']:
+            data['url'] = str(data['url'])
+        # url 列已加密（Fernet 随机 IV），库级 unique 约束无法查重，改为显式解密比对
+        if NotificationBotDAO.get_bot_by_url(data['url']):
+            log_user_action(
+                action='create_notification_bot',
+                operator_id=operator_id,
+                details=_mask_sensitive(data),
+                status='failed',
+                error='URL already exists'
+            )
+            raise ConflictError("Bot with this URL already exists")
         try:
-            if data['url']:
-                data['url'] = str(data['url'])
             bot_dict = NotificationBotDAO.create_bot(data)
         except IntegrityError as e:
             log_user_action(
                 action='create_notification_bot',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
@@ -492,7 +510,7 @@ class EmailForwarderService:
             log_user_action(
                 action='create_notification_bot',
                 operator_id=operator_id,
-                details=data,
+                details=_mask_sensitive(data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )
@@ -541,6 +559,18 @@ class EmailForwarderService:
         # 就会 KeyError -> 500。url 是 HttpUrl 类型，需要转回 str 才能入库。
         if update_data.get('url'):
             update_data['url'] = str(update_data['url'])
+            # url 列已加密（随机 IV），库级 unique 无法查重，改为显式解密比对（排除自身）
+            if NotificationBotDAO.get_bot_by_url(update_data['url'], exclude_id=bot_id):
+                log_user_action(
+                    action='update_notification_bot',
+                    operator_id=operator_id,
+                    target_type='notification_bot',
+                    target_id=bot_id,
+                    details=_mask_sensitive(update_data),
+                    status='failed',
+                    error='URL already exists'
+                )
+                raise ConflictError("Bot with this URL already exists")
         # clean_data = {k: v for k, v in update_data.items() if v is not None}
 
         if not update_data:
@@ -566,7 +596,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='notification_bot',
                 target_id=bot_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
@@ -577,7 +607,7 @@ class EmailForwarderService:
                 operator_id=operator_id,
                 target_type='notification_bot',
                 target_id=bot_id,
-                details=update_data,
+                details=_mask_sensitive(update_data),
                 status='failed',
                 error=f'DB error: {str(e)}'
             )

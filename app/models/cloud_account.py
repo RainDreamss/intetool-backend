@@ -1,6 +1,7 @@
 # app/models/cloud_account.py
 from sqlalchemy import Column, Integer, String, Text
 from app import db
+from app.utils.crypto import encrypt, decrypt
 import json
 
 class CloudAccount(db.Model):
@@ -8,13 +9,33 @@ class CloudAccount(db.Model):
     __bind_key__ = 'InteTool'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    cn_name = Column(String, nullable=False)
-    en_name = Column(String, unique=True, nullable=False)
-    ak = Column(String, nullable=False)      # 建议后续加密存储
-    sk = Column(String, nullable=False)      # 建议后续加密存储
+    # 列宽与 schema 校验对齐（en_name 3-64 / cn_name 1-64 / ak,sk 8-128）；
+    # ak/sk 存 Fernet 密文：128 字节明文的密文约 248 字符，255 够用
+    cn_name = Column(String(64), nullable=False)
+    en_name = Column(String(64), unique=True, nullable=False)
+    _ak = Column("ak", String(255), nullable=False, comment="加密后的 AccessKey ID")
+    _sk = Column("sk", String(255), nullable=False, comment="加密后的 AccessKey Secret")
     # cloud_account_id = Column(String)
-    cloud_provider = Column(String)
+    cloud_provider = Column(String(32))
     allowed_roles = Column(Text, nullable=False, default='["admin"]')
+
+    @property
+    def ak(self):
+        """解密并返回明文 AK（仅供 service 调云 SDK 时取用，绝不回显 API）"""
+        return decrypt(self._ak)
+
+    @ak.setter
+    def ak(self, value):
+        self._ak = encrypt(value)
+
+    @property
+    def sk(self):
+        """解密并返回明文 SK（仅供 service 调云 SDK 时取用，绝不回显 API）"""
+        return decrypt(self._sk)
+
+    @sk.setter
+    def sk(self, value):
+        self._sk = encrypt(value)
 
     def get_allowed_roles(self):
         """安全地解析 allowed_roles 为 list"""

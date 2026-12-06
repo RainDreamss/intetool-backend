@@ -54,7 +54,11 @@ class CreateMailboxRequest(BaseModel):
     def _validate_non_empty(cls, v):
         if not v or not v.strip():
             raise ValueError("Field cannot be empty")
-        return v.strip()
+        v = v.strip()
+        # 长度上限与列宽对齐（imap_password 加密存储，明文 ≤256 → 密文 ≤420 < 512）
+        if len(v) > 256:
+            raise ValueError("Field too long (max 256)")
+        return v
 
 
 class UpdateMailboxRequest(BaseModel):
@@ -76,7 +80,10 @@ class UpdateMailboxRequest(BaseModel):
         if v is not None:
             if not v.strip():
                 raise ValueError("Field cannot be empty")
-            return v.strip()
+            v = v.strip()
+            if len(v) > 256:
+                raise ValueError("Field too long (max 256)")
+            return v
         return v
 
 
@@ -119,13 +126,27 @@ class CreateNotificationBotRequest(BaseModel):
     @field_validator('bot_type')
     def _validate_type(cls, v):
         return validate_bot_type(v)
-    
+
+    @field_validator('url')
+    def _validate_url(cls, v):
+        # url 加密存储：明文 ≤500 → Fernet 密文 ≤760 < 列宽 1000
+        if len(str(v)) > 500:
+            raise ValueError("URL too long (max 500)")
+        return v
+
+    @field_validator('secret')
+    def _validate_secret(cls, v):
+        # secret 加密存储：明文 ≤256 → Fernet 密文 ≤420 < 列宽 512
+        if v is not None and len(v) > 256:
+            raise ValueError("Secret too long (max 256)")
+        return v
+
     @field_validator('max_message_bytes')
     def _validate_max_bytes(cls, v):
         if v < 100 or v > 65536:
             raise ValueError("max_message_bytes must be between 100 and 65536")
         return v
-    
+
 class UpdateNotificationBotRequest(BaseModel):
     name: Optional[str] = None
     bot_type: Optional[str] = None
@@ -151,7 +172,19 @@ class UpdateNotificationBotRequest(BaseModel):
         if v is None:
             return v
         return validate_bot_type(v)
-    
+
+    @field_validator('url')
+    def _validate_url(cls, v):
+        if v is not None and len(str(v)) > 500:
+            raise ValueError("URL too long (max 500)")
+        return v
+
+    @field_validator('secret')
+    def _validate_secret(cls, v):
+        if v is not None and len(v) > 256:
+            raise ValueError("Secret too long (max 256)")
+        return v
+
     @field_validator('max_message_bytes')
     def _validate_max_bytes(cls, v):
         if v is not None:

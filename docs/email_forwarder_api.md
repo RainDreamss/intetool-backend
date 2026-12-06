@@ -3,6 +3,7 @@
 > 对应模块 `app/routes/email_forwarder.py` / `app/services/email_forwarder_service.py` / `app/dao/email_forwarder_dao.py`。
 > **Base URL**: `http://<host>:5000/api`（蓝图前缀 `/api`，**没有** `/email-forwarder` 二级前缀）
 > **认证方式**: 全部接口需携带 `Authorization: Bearer <token>`（JWT，详见 [auth_api.md](./auth_api.md)）
+> 🔒 **安全约定**: `imap_password`、bot `url`（webhook 含 access_token）、bot `secret`（加签密钥）库内均 Fernet 加密存储（2026-12-06 起）；`imap_password` 与 `secret` 任何响应不回显，`url` 行为不变仍回显。
 
 本模块管理邮件转发引擎（`script/EmailForwarder_V2*.py`）的四类配置资源，关系如下：
 
@@ -126,10 +127,11 @@ mailbox（被监控邮箱）
 | 匹配条件类（`*_contain` / `*_not_contain`） | 可选，≤ 500 字符，自动去首尾空白；空串按 `null` 处理 |
 | `rule_name` / bot `name` | 必填（创建），≤ 100，正则 `^[\w一-龥\s-]{1,100}$` |
 | `bot_type` | 仅 `dingtalk` / `feishu` / `wecom` |
-| `url` | 合法 http/https URL（Pydantic `HttpUrl`），全局唯一 |
+| `url` | 合法 http/https URL（Pydantic `HttpUrl`），≤ 500 字符，全局唯一（加密存储，查重为解密比对） |
+| bot `secret` | 可选，≤ 256 字符；加密存储，不回显 |
 | `max_message_bytes` | 100–65536，默认 2500 |
 | `email_address` | 合法邮箱地址（Pydantic `EmailStr`），全局唯一 |
-| `imap_server` / `imap_username` / `imap_password` | 创建时必填非空（自动去首尾空白）；密码不回显 |
+| `imap_server` / `imap_username` / `imap_password` | 创建时必填非空（自动去首尾空白），各 ≤ 256 字符；`imap_password` 加密存储、不回显 |
 | `description` | ≤ 256 字符 |
 | `end_time` | 必填，ISO 8601 时间字符串 |
 | `at_mobiles` | 字符串数组，每项非空，≤ 20 项 |
@@ -243,8 +245,8 @@ mailbox（被监控邮箱）
 |------|:----:|------|
 | `name` | ✅ | 见 0.6 |
 | `bot_type` | ✅ | `dingtalk` / `feishu` / `wecom`，其余 → 400 |
-| `url` | ✅ | 全局唯一；重复 → 409 `Conflict` |
-| `secret` | ❌ | 加签密钥，写入后不回显（仅 `has_secret`） |
+| `url` | ✅ | ≤ 500 字符，加密存储；全局唯一（解密比对查重），重复 → 409 `Conflict` |
+| `secret` | ❌ | ≤ 256 字符，加密存储；写入后不回显（仅 `has_secret`） |
 | `max_message_bytes` | ❌ | 默认 2500，范围 100–65536 |
 
 **Response**: HTTP **201**，`data` 为机器人对象。
@@ -254,7 +256,7 @@ mailbox（被监控邮箱）
 - **URL**: `/<bot_id>` ｜ **Method**: `PUT` ｜ **权限**: 🔑 `oper` / `admin`
 - **可更新字段**: `name` / `bot_type` / `url` / `secret` / `max_message_bytes`，局部更新语义见 0.7
 - **密钥管理**：`secret` 不回显，判断是否已配置看 `has_secret`；传 `"secret": null` 即**清空**密钥（实测 `has_secret` 变为 `false`）
-- ⚠️ 已知缺陷：`url` 改成与别的机器人重复时实测返回 500（同 1.4）
+- `url` 改成与别的机器人重复 → 409 `Conflict`（2026-12-06 加密改造时由显式查重修复，此前实测为 500）
 - **Response**: `data` 为更新后的机器人对象；不存在 → 404
 
 ### 2.5 删除机器人

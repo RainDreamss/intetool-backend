@@ -7,7 +7,6 @@ from bs4 import BeautifulSoup
 from translate import Translator
 import pandas as pd
 import re,sys
-import sqlite3
 from pathlib import Path
 import logging
 import logging.handlers
@@ -584,8 +583,41 @@ class EmailForwarder:
                 )
 
 # ----------- 配置 -----------
-DB_PATH = Path(__file__).parent.parent / "database" / "InteTool.db"
-# DB_PATH = "/home/crazy/workspace/intetool-backend/database/InteTool.db"
+# 数据库访问跟随后端统一配置（根目录 settings.py / .env，DB_BACKEND=sqlite|mysql），
+# 不再写死 SQLite 路径；imap_password / bot url / bot secret 三列为 Fernet 密文，
+# 加载后需解密（密钥解析与 app/utils/keys.py 同序：env → database/.secret_keys）
+ROOT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT_DIR))
+from settings import Settings               # noqa: E402
+from config import build_db_uri             # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+from cryptography.fernet import Fernet      # noqa: E402
+
+_settings = Settings()
+ENGINE = create_engine(build_db_uri("InteTool", _settings))
+
+
+def _resolve_dek() -> str:
+    if _settings.data_encryption_key:
+        return _settings.data_encryption_key
+    keys_file = _settings.resolved_dir("data_dir") / ".secret_keys"
+    if keys_file.exists():
+        persisted = json.loads(keys_file.read_text(encoding="utf-8"))
+        if persisted.get("DATA_ENCRYPTION_KEY"):
+            return persisted["DATA_ENCRYPTION_KEY"]
+    raise RuntimeError("DATA_ENCRYPTION_KEY 未配置（.env 与 database/.secret_keys 均缺失），无法解密库内数据")
+
+
+_FERNET = Fernet(_resolve_dek().encode())
+
+
+def _decrypt(value):
+    """解密单个值；None/NaN 原样返回（secret 列可空）"""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    return _FERNET.decrypt(str(value).encode()).decode()
+
+
 TABLES = {
     "mailbox_accounts": """
         SELECT id, email_address, imap_server, imap_username, imap_password,
@@ -613,7 +645,7 @@ TABLES = {
                subject_contain, subject_not_contain,
                body_contain, body_not_contain
         FROM shield_rules
-        WHERE is_active = 1 AND datetime(end_time) > datetime('now')
+        WHERE is_active = 1 AND end_time > :now
     """,
     "notification_bots": """
         SELECT id, name, bot_type, url, secret, max_message_bytes
@@ -622,20 +654,23 @@ TABLES = {
 }
 
 def load_tables(Send_Error_Webhook=None,Send_Error_Secret=None):
-    """用 pandas 从 SQLite 快速加载所有需要的表"""
-    if not DB_PATH.exists():
-        send_ding_message('Error',f"### 运行错误\n\n----\n获取数据库失败  \n\n-----\n",Send_Error_Webhook,Send_Error_Secret)
-        sys.exit(1)
-
-    conn = sqlite3.connect(DB_PATH)
+    """用 pandas 加载所有需要的表（引擎随 DB_BACKEND，SQLite/MySQL 通用）"""
     data = {}
+    now = datetime.datetime.utcnow()  # 库内时间契约：naive UTC
     try:
-        for name, query in TABLES.items():
-            df = pd.read_sql_query(query, conn)
-            # 将空字符串转为 None（与 ORM 行为一致）
-            df = df.where(pd.notnull(df), None)
-            data[name] = df
-            print(f"[INFO] Loaded {len(df)} rows from {name}")
+        with ENGINE.connect() as conn:
+            for name, query in TABLES.items():
+                df = pd.read_sql_query(text(query), conn, params={"now": now})
+                # 将空字符串转为 None（与 ORM 行为一致）
+                df = df.where(pd.notnull(df), None)
+                # 加密列解密（列均为密文存储，明文只在内存中使用）
+                if name == "mailbox_accounts":
+                    df["imap_password"] = df["imap_password"].map(_decrypt)
+                elif name == "notification_bots":
+                    df["url"] = df["url"].map(_decrypt)
+                    df["secret"] = df["secret"].map(_decrypt)
+                data[name] = df
+                print(f"[INFO] Loaded {len(df)} rows from {name}")
     except Exception as e:
         logger.error(
             "Failed to load tables: {e}",
@@ -646,8 +681,7 @@ def load_tables(Send_Error_Webhook=None,Send_Error_Secret=None):
             exc_info=True
         )
         send_ding_message('Error',f"### 运行错误\n\n----\n获取数据表失败:{e}  \n\n-----\n",Send_Error_Webhook,Send_Error_Secret)
-    finally:
-        conn.close()
+        sys.exit(1)
     return data
 
 if __name__ == '__main__':
@@ -691,14 +725,11 @@ if __name__ == '__main__':
             email_data_list = InteToolForwarder.fetch_unseen_email()
             InteToolForwarder.forward_email(email_data_list)
             
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE mailbox_accounts SET last_check_at = datetime('now') WHERE id = ?",
-                (mb['id'],)
-            )
-            conn.commit()
-            conn.close()
+            with ENGINE.begin() as conn:
+                conn.execute(
+                    text("UPDATE mailbox_accounts SET last_check_at = :now WHERE id = :mid"),
+                    {"now": datetime.datetime.utcnow(), "mid": mb['id']}
+                )
             print(f"[INFO] Updated last_check_at for mailbox ID {mb['id']}")
         except Exception as e:
             logger.error(

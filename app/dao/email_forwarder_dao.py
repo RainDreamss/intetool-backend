@@ -345,6 +345,17 @@ class NotificationBotDAO:
         return NotificationBotDAO._serialize_bot(bot) if bot else None
 
     @staticmethod
+    def get_bot_by_url(plain_url: str, exclude_id: Optional[int] = None) -> Optional[Dict]:
+        """按明文 url 查重。url 列为 Fernet 密文（随机 IV），无法 SQL 等值查询；
+        机器人表规模小（个人工具量级），全量解密比对。exclude_id 用于更新时排除自身。"""
+        for bot in NotificationBot.query.all():
+            if exclude_id is not None and bot.id == exclude_id:
+                continue
+            if bot.url == plain_url:
+                return NotificationBotDAO._serialize_bot(bot)
+        return None
+
+    @staticmethod
     def create_bot(data: dict) -> Dict:
         bot = NotificationBot(**data)
         db.session.add(bot)
