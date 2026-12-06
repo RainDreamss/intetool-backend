@@ -134,9 +134,9 @@ class AlarmRuleService:
             warnings = []
             if rule_count == 0:
                 warnings.append(
-                    "fetched 0 alarm rules — CID cannot distinguish an account with no "
-                    "rules from a silent permission failure; verify monitor read-only "
-                    "authorization if this is unexpected")
+                    "fetched 0 alarm rules — the cloud API cannot distinguish an account "
+                    "with no rules from a silent permission failure; verify CloudMonitor "
+                    "read-only authorization if this is unexpected")
             parse_errors = scope_counts.get(cid_data_service.SCOPE_PARSE_ERROR, 0)
             if parse_errors:
                 warnings.append(
