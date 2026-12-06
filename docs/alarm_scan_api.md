@@ -237,7 +237,8 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 腾讯 `QCE.CVM` ↔ `qcs::cvm::%`、华为 `SYS.ECS` ↔ `ecs.%`）。启动时自动灌入
 内置种子（幂等，不覆盖修改）；新资源类型上线时 admin 可自助补充。
 
-- `GET /api/alarm-ns-type-map?provider=` —— 列表（全角色，不分页）
+- `GET /api/alarm-ns-type-map?provider=` —— 列表（全角色，不分页；响应走统一外壳，
+  数据在 `data.items` 数组中，无 `pagination` 节点）
 - `POST /api/alarm-ns-type-map` —— 新增（admin，201；同三元组重复 409）
 - `PUT /api/alarm-ns-type-map/<id>` —— 修改（admin）
 - `DELETE /api/alarm-ns-type-map/<id>` —— 删除（admin）
