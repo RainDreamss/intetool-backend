@@ -95,8 +95,8 @@
 | GET | `/api/resources/syncs` | 🔑（全角色） | 同步历史列表 |
 | GET | `/api/resources/syncs/<sync_id>` | 🔑（全角色） | 同步任务详情（轮询端点） |
 | POST | `/api/resources/syncs/<sync_id>/cancel` | 🔑（admin/oper） | 协作式取消同步 |
-| GET | `/api/resources/summary` | 🔑（全角色） | 资产概览（类型/地域计数 + 最近可用同步） |
-| GET | `/api/resources` | 🔑（全角色） | 资产明细分页（类型/地域/关键字/active-gone 筛选） |
+| GET | `/api/resources/summary` | 🔑（全角色） | 资产概览（类型/地域计数 + 最近可用同步；支持列表同语义筛选，分布图联动） |
+| GET | `/api/resources` | 🔑（全角色） | 资产明细分页（类型/地域多值 IN 筛选、关键字/active-gone 筛选） |
 
 ### alarm_rule（告警规则，详见 alarm_rule_api.md）🆕
 | Method | URL | 鉴权 | 说明 |

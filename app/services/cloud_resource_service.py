@@ -252,27 +252,43 @@ class CloudResourceService:
         return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
 
     @classmethod
-    def list_resources(cls, account_en_name: str, *, resource_type: Optional[str],
-                       region: Optional[str], keyword: Optional[str], status: str,
+    def list_resources(cls, account_en_name: str, *,
+                       resource_types: Optional[List[str]],
+                       regions: Optional[List[str]],
+                       keyword: Optional[str], status: str,
                        page: int, per_page: int) -> Tuple[List[CloudResourceResponse], int]:
         cls._require_account(account_en_name)
         resources, total = CloudResourceDAO.list_resources(
-            account_en_name, resource_type=resource_type, region=region,
+            account_en_name, resource_types=resource_types, regions=regions,
             keyword=keyword, status=status, page=page, per_page=per_page)
         return [CloudResourceResponse(**CloudResourceDAO.serialize(r)) for r in resources], total
 
     @classmethod
-    def get_summary(cls, account_en_name: str) -> ResourceSummaryResponse:
+    def get_summary(cls, account_en_name: str, *,
+                    resource_types: Optional[List[str]] = None,
+                    regions: Optional[List[str]] = None,
+                    keyword: Optional[str] = None,
+                    status: str = 'active') -> ResourceSummaryResponse:
+        """概览聚合，支持列表同语义筛选（前端分布图联动，聚合在服务端 SQL）。
+
+        口径：active_count/gone_count 为 resource_type/region/keyword 筛选内
+        按 status 的拆分（不受 status 参数影响）；by_type/by_region 为满足全部
+        筛选（含 status，默认 active）的行聚合；latest_sync 为账号级最近可用
+        同步，不受任何筛选影响。
+        """
         account = cls._require_account(account_en_name)
-        status_counts = CloudResourceDAO.count_by_status(account_en_name)
+        filters = {"resource_types": resource_types, "regions": regions, "keyword": keyword}
+        status_counts = CloudResourceDAO.count_by_status(account_en_name, **filters)
         latest = ResourceSyncDAO.get_latest_usable(account_en_name)
         return ResourceSummaryResponse(
             account_en_name=account_en_name,
             provider=account.cloud_provider,
             active_count=status_counts.get('active', 0),
             gone_count=status_counts.get('gone', 0),
-            by_type=CloudResourceDAO.count_by_group(account_en_name, 'resource_type'),
-            by_region=CloudResourceDAO.count_by_group(account_en_name, 'region'),
+            by_type=CloudResourceDAO.count_by_group(account_en_name, 'resource_type',
+                                                    status, **filters),
+            by_region=CloudResourceDAO.count_by_group(account_en_name, 'region',
+                                                      status, **filters),
             latest_sync=ResourceSyncResponse(**ResourceSyncDAO.serialize(latest)) if latest else None,
         )
 

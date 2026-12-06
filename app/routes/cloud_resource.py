@@ -18,6 +18,22 @@ from app.utils.api_response import api_response, api_response_pagination
 
 bp = Blueprint('cloud_resource', __name__, url_prefix='/api/resources')
 
+# 多值筛选参数（IN 语义，重复同名参数取全量；逗号分隔由 schema validator 拆分）
+_MULTI_VALUE_KEYS = ('resource_type', 'region')
+
+
+def _query_args(args):
+    """MultiDict → dict：多值键用 getlist 保留全部同名参数，其余取单值。
+
+    `**request.args` 直接展开只会拿到每个键的首值，多值筛选必须显式提取。
+    """
+    flat = args.to_dict()
+    for key in _MULTI_VALUE_KEYS:
+        values = args.getlist(key)
+        if values:
+            flat[key] = values
+    return flat
+
 
 @bp.route('/sync', methods=['POST'])
 @require_auth
@@ -68,19 +84,25 @@ def cancel_sync(sync_id):
 @bp.route('/summary', methods=['GET'])
 @require_auth
 def get_summary():
-    query = SummaryQuery(**request.args)
-    summary = CloudResourceService.get_summary(query.account)
+    query = SummaryQuery(**_query_args(request.args))
+    summary = CloudResourceService.get_summary(
+        query.account,
+        resource_types=query.resource_type,
+        regions=query.region,
+        keyword=query.keyword,
+        status=query.status,
+    )
     return api_response(data=summary.model_dump(mode="json"))
 
 
 @bp.route('', methods=['GET'])
 @require_auth
 def list_resources():
-    query = ResourceListQuery(**request.args)
+    query = ResourceListQuery(**_query_args(request.args))
     items, total = CloudResourceService.list_resources(
         query.account,
-        resource_type=query.resource_type,
-        region=query.region,
+        resource_types=query.resource_type,
+        regions=query.region,
         keyword=query.keyword,
         status=query.status,
         page=query.page,

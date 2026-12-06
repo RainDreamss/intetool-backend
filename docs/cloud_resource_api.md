@@ -167,8 +167,23 @@
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `account` | string | ✅ | 云账号 en_name |
+| `resource_type` | string | ❌ | **多值**筛选，语义与写法同第 6 节（IN） |
+| `region` | string | ❌ | **多值**筛选，同第 6 节 |
+| `keyword` | string | ❌ | resource_id / resource_name 模糊匹配 |
+| `status` | string | ❌ | `active`（默认）/ `gone` / `all`，**仅影响 by_type / by_region** |
 
-计数来自**平台资产表本地聚合**（active 行），与第 3 节的云端概览计数（summary_by_*）
+筛选参数与第 6 节列表**同语义**，供前端筛选器改多选后分布图联动——聚合全部在
+服务端 SQL 完成，万级资源量不阻塞。
+
+### 聚合口径
+
+| 字段 | 受哪些筛选影响 | 说明 |
+|------|----------------|------|
+| `active_count` / `gone_count` | resource_type / region / keyword（**不含 status**） | 筛选结果内按 status 的拆分计数（这两个字段本身就是 status 维度，不随 status 参数归零） |
+| `by_type` / `by_region` | 全部筛选（**含 status**） | 满足条件行的分布；status 缺省聚合 active 行 |
+| `latest_sync` | 不受任何筛选影响 | 账号级最近一次**可用**（success/partial）同步 |
+
+计数来自**平台资产表本地聚合**，与第 3 节的云端概览计数（summary_by_*）
 来源不同，正常应基本一致。
 
 ```json
@@ -201,8 +216,8 @@
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `account` | string | ✅ | 云账号 en_name |
-| `resource_type` | string | ❌ | 精确匹配（如 `ACS::ECS::Instance`） |
-| `region` | string | ❌ | 精确匹配（如 `cn-hangzhou`） |
+| `resource_type` | string | ❌ | **多值**（IN 语义，如 `ACS::ECS::Instance`）：重复同名参数 `?resource_type=A&resource_type=B` 或逗号分隔 `?resource_type=A,B`，两种写法可混用；单值传法不变。上限 100 个值，空值视为未筛选 |
+| `region` | string | ❌ | **多值**，写法同上（如 `cn-hangzhou`） |
 | `keyword` | string | ❌ | resource_id / resource_name 模糊匹配 |
 | `status` | string | ❌ | `active`（默认）/ `gone` / `all` |
 | `page` / `per_page` | int | ❌ | 分页（默认 1 / 20，per_page ≤ 100） |
@@ -254,5 +269,8 @@
 2. 「刷新资产」按钮：`POST /sync` → 202 后按 2-5s 间隔轮询 `GET /syncs/<id>` 至终态；
    `running` 时展示 `phase`/`progress`；按钮置灰防重复提交（后端 409 兜底）。
 3. `partial`/`failed` 终态：黄色/红色横幅展示 `error`，不要静默当作空清单。
-4. 资产列表服务端分页 + 类型/地域筛选（筛选项可从 summary 的 by_type/by_region 生成）。
+4. 资产列表服务端分页 + 类型/地域**多选**筛选（IN 语义）；把当前筛选条件原样
+   传给 `GET /summary` 实现分布图联动（图表数据源 = 带筛选的 summary）。
+   ⚠️ **筛选器候选项**请用**不带筛选**的 summary 生成：带筛选的 by_type/by_region
+   只含已选中的类型/地域，拿它当选项源会导致选项越选越少。
 5. `gone` 资产默认隐藏，提供开关查看（云上已删除的历史资产）。

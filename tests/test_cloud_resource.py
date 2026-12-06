@@ -287,3 +287,137 @@ def test_endpoints_require_auth(client):
 def test_summary_unknown_account_404(client, admin_headers):
     resp = client.get('/api/resources/summary?account=no-such-account', headers=admin_headers)
     assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 多值筛选与概览联动（前端多选筛选器的增量契约）
+# ---------------------------------------------------------------------------
+
+_MIXED_SPECS = [
+    ('i-fake0001', 'ACS::ECS::Instance', 'cn-hangzhou'),
+    ('i-fake0002', 'ACS::ECS::Instance', 'cn-hangzhou'),
+    ('oss-fakebucket01', 'ACS::OSS::Bucket', 'cn-hangzhou'),
+    ('d-fake0001', 'ACS::ECS::Disk', 'cn-beijing'),
+]
+
+
+def make_mixed_inventory(keep=None):
+    """类型/地域混合的假清单；keep 为 resource_id 集合（None=全量 4 条）。"""
+    specs = _MIXED_SPECS if keep is None else [s for s in _MIXED_SPECS if s[0] in keep]
+    rows = [{
+        'resource_id': rid, 'resource_name': f'fake-name-{rid}',
+        'resource_type': rtype, 'region': region, 'zone': f'{region}-a',
+        'status_native': None, 'created_at_resource': None,
+        'tags': [], 'raw': {'ResourceId': rid},
+    } for rid, rtype, region in specs]
+    return {'by_type': [], 'by_region': [], 'expected_total': len(rows), 'rows': rows}
+
+
+@pytest.fixture()
+def mixed_resources(client, admin_headers, aliyun_account, patched_cid):
+    patched_cid['fetch'] = make_mixed_inventory()
+    body = post_sync(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    return sync
+
+
+def get_ids(client, headers, params):
+    resp = client.get(f'/api/resources?account={ACCT}&{params}', headers=headers)
+    assert resp.status_code == 200, resp.get_json()
+    return sorted(i['resource_id'] for i in resp.get_json()['data']['items'])
+
+
+def get_summary(client, headers, params=''):
+    url = f'/api/resources/summary?account={ACCT}' + (f'&{params}' if params else '')
+    resp = client.get(url, headers=headers)
+    assert resp.status_code == 200, resp.get_json()
+    return resp.get_json()['data']
+
+
+def groups(items):
+    return {i['group_name']: i['count'] for i in items}
+
+
+def test_list_multi_value_filters(client, admin_headers, mixed_resources):
+    all_ids = ['d-fake0001', 'i-fake0001', 'i-fake0002', 'oss-fakebucket01']
+    ecs_and_disk = ['d-fake0001', 'i-fake0001', 'i-fake0002']
+    # 重复同名参数（IN 语义）
+    assert get_ids(client, admin_headers,
+                   'resource_type=ACS::ECS::Instance&resource_type=ACS::ECS::Disk') == ecs_and_disk
+    # 逗号分隔等价
+    assert get_ids(client, admin_headers,
+                   'resource_type=ACS::ECS::Instance,ACS::ECS::Disk') == ecs_and_disk
+    # 两种写法混用 + region 多值组合（条件间取交集）
+    assert get_ids(client, admin_headers,
+                   'resource_type=ACS::ECS::Instance,ACS::OSS::Bucket'
+                   '&region=cn-hangzhou&region=cn-beijing') == \
+        ['i-fake0001', 'i-fake0002', 'oss-fakebucket01']
+    # 多值交集为空
+    assert get_ids(client, admin_headers,
+                   'resource_type=ACS::ECS::Instance&region=cn-beijing') == []
+    # 单值保持兼容（原精确匹配行为）
+    assert get_ids(client, admin_headers, 'region=cn-beijing') == ['d-fake0001']
+    # 空串 / 纯逗号视为未筛选
+    assert get_ids(client, admin_headers, 'resource_type=&region=,,') == all_ids
+    # keyword 与多值叠加
+    assert get_ids(client, admin_headers,
+                   'resource_type=ACS::ECS::Instance,ACS::ECS::Disk&keyword=fake0001') == \
+        ['d-fake0001', 'i-fake0001']
+
+
+def test_list_multi_value_over_limit_400(client, admin_headers, mixed_resources):
+    many = ','.join(f'ACS::FAKE::Type{i}' for i in range(101))
+    resp = client.get(f'/api/resources?account={ACCT}&resource_type={many}',
+                      headers=admin_headers)
+    assert resp.status_code == 400
+    assert resp.get_json()['code'] == 'Validation_Error'
+
+
+def test_summary_filtered_aggregation(client, admin_headers, mixed_resources):
+    # 无筛选：与旧版行为一致
+    base = get_summary(client, admin_headers)
+    assert (base['active_count'], base['gone_count']) == (4, 0)
+    assert groups(base['by_type']) == {'ACS::ECS::Instance': 2, 'ACS::OSS::Bucket': 1,
+                                       'ACS::ECS::Disk': 1}
+    assert groups(base['by_region']) == {'cn-hangzhou': 3, 'cn-beijing': 1}
+    assert base['latest_sync']['id'] == mixed_resources['id']
+
+    # 类型多值筛选：计数与分布联动
+    s = get_summary(client, admin_headers, 'resource_type=ACS::ECS::Instance,ACS::ECS::Disk')
+    assert s['active_count'] == 3
+    assert groups(s['by_type']) == {'ACS::ECS::Instance': 2, 'ACS::ECS::Disk': 1}
+    assert groups(s['by_region']) == {'cn-hangzhou': 2, 'cn-beijing': 1}
+
+    # keyword 筛选；latest_sync 不受任何筛选影响
+    s = get_summary(client, admin_headers, 'keyword=oss')
+    assert s['active_count'] == 1
+    assert s['by_type'] == [{'group_name': 'ACS::OSS::Bucket', 'count': 1}]
+    assert s['latest_sync']['id'] == mixed_resources['id']
+
+
+def test_summary_status_semantics(client, admin_headers, mixed_resources, patched_cid):
+    """status 只作用于 by_type/by_region；active/gone_count 恒为筛选内状态拆分。"""
+    # 重新同步：d-fake0001 云上消失 → gone
+    patched_cid['fetch'] = make_mixed_inventory(
+        keep={'i-fake0001', 'i-fake0002', 'oss-fakebucket01'})
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync2 = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync2['gone_count'] == 1
+
+    default = get_summary(client, admin_headers)
+    assert (default['active_count'], default['gone_count']) == (3, 1)
+    assert groups(default['by_type']) == {'ACS::ECS::Instance': 2, 'ACS::OSS::Bucket': 1}
+
+    gone = get_summary(client, admin_headers, 'status=gone')
+    assert (gone['active_count'], gone['gone_count']) == (3, 1)   # 不随 status 归零
+    assert gone['by_type'] == [{'group_name': 'ACS::ECS::Disk', 'count': 1}]
+
+    everything = get_summary(client, admin_headers, 'status=all')
+    assert groups(everything['by_type']) == {'ACS::ECS::Instance': 2, 'ACS::OSS::Bucket': 1,
+                                             'ACS::ECS::Disk': 1}
+
+    # 类型筛选 × 默认 status=active：Disk 仅剩 gone 行 → active_count=0、分布为空
+    disk = get_summary(client, admin_headers, 'resource_type=ACS::ECS::Disk')
+    assert (disk['active_count'], disk['gone_count']) == (0, 1)
+    assert disk['by_type'] == []

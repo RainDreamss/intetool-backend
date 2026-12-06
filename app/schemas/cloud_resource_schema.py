@@ -1,11 +1,16 @@
 # app/schemas/cloud_resource_schema.py
 """云资产清单模块（/api/resources）请求/响应契约。"""
-from typing import List, Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.schemas.common_schema import (OptionalUTCDatetime, PaginationQuery,
                                        UTCDatetime)
+
+# 多值筛选单值上限（IN 子句长度防御；各云资源类型/地域总数远低于此）
+_MULTI_VALUE_LIMIT = 100
+_ResourceTypeValue = Annotated[str, StringConstraints(min_length=1, max_length=128)]
+_RegionValue = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 
 
 class ResourceSyncStartRequest(BaseModel):
@@ -17,14 +22,41 @@ class ResourceSyncStartRequest(BaseModel):
                                            description="页间限流休眠秒数，缺省用各云默认值")
 
 
-class ResourceListQuery(PaginationQuery):
-    """GET /api/resources 查询参数。"""
-    account: str = Field(..., min_length=1, max_length=100)
-    resource_type: Optional[str] = Field(default=None, max_length=128)
-    region: Optional[str] = Field(default=None, max_length=64)
+class ResourceFilterQuery(BaseModel):
+    """资产列表 / 概览共用的筛选参数（两接口语义一致）。
+
+    resource_type / region 为多值筛选（IN 语义）：
+    - 重复同名参数：`?resource_type=A&resource_type=B`
+    - 逗号分隔：`?resource_type=A,B`（两种写法可混用）
+    - 单值即单元素列表，与原精确匹配行为兼容
+    路由层用 request.args.getlist 取全量同名参数后传入；逗号拆分、去空白、
+    空值归 None 在本层 validator 完成（校验只在 schemas 层）。
+    """
+    resource_type: Optional[List[_ResourceTypeValue]] = Field(
+        default=None, max_length=_MULTI_VALUE_LIMIT,
+        description="资源类型多值筛选（IN），缺省不过滤")
+    region: Optional[List[_RegionValue]] = Field(
+        default=None, max_length=_MULTI_VALUE_LIMIT,
+        description="地域多值筛选（IN），缺省不过滤")
     keyword: Optional[str] = Field(default=None, max_length=200,
                                    description="resource_id / resource_name 模糊匹配")
     status: Literal['active', 'gone', 'all'] = 'active'
+
+    @field_validator('resource_type', 'region', mode='before')
+    @classmethod
+    def _split_multi_value(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, str):
+            v = [v]
+        items = [part.strip() for item in v for part in str(item).split(',')]
+        items = [part for part in items if part]
+        return items or None  # `?resource_type=`（空串/纯逗号）视为未筛选
+
+
+class ResourceListQuery(ResourceFilterQuery, PaginationQuery):
+    """GET /api/resources 查询参数。"""
+    account: str = Field(..., min_length=1, max_length=100)
 
 
 class SyncListQuery(PaginationQuery):
@@ -32,8 +64,13 @@ class SyncListQuery(PaginationQuery):
     account: Optional[str] = Field(default=None, min_length=1, max_length=100)
 
 
-class SummaryQuery(BaseModel):
-    """GET /api/resources/summary 查询参数。"""
+class SummaryQuery(ResourceFilterQuery):
+    """GET /api/resources/summary 查询参数。
+
+    筛选参数与列表接口同语义，用于分布图随筛选联动（聚合在服务端 SQL 完成，
+    万级资源不阻塞）。注意：active_count/gone_count 不受 status 参数影响
+    （它们本身就是按 status 的拆分计数）；latest_sync 不受任何筛选影响。
+    """
     account: str = Field(..., min_length=1, max_length=100)
 
 

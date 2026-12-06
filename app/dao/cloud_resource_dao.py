@@ -160,25 +160,41 @@ class CloudResourceDAO:
         return db.session.execute(stmt).rowcount or 0
 
     @staticmethod
-    def list_resources(account_en_name: str, *,
-                       resource_type: Optional[str] = None,
-                       region: Optional[str] = None,
-                       keyword: Optional[str] = None,
-                       status: Optional[str] = 'active',
-                       page: int = 1, per_page: int = 20) -> Tuple[List[CloudResource], int]:
-        query = CloudResource.query.filter_by(account_en_name=account_en_name)
+    def _filter_conditions(account_en_name: str, *,
+                           resource_types: Optional[List[str]] = None,
+                           regions: Optional[List[str]] = None,
+                           keyword: Optional[str] = None,
+                           status: Optional[str] = 'active') -> List:
+        """列表与概览聚合共用的筛选条件（多值 = IN；status='all'/None 不过滤）。
+
+        注意 IN 对 NULL 列的语义：resource_type/region 为 NULL 的行在指定对应
+        筛选时不命中（与单值等值匹配时代的 filter_by 行为一致）。
+        """
+        conditions = [CloudResource.account_en_name == account_en_name]
         if status and status != 'all':
-            query = query.filter_by(status=status)
-        if resource_type:
-            query = query.filter_by(resource_type=resource_type)
-        if region:
-            query = query.filter_by(region=region)
+            conditions.append(CloudResource.status == status)
+        if resource_types:
+            conditions.append(CloudResource.resource_type.in_(resource_types))
+        if regions:
+            conditions.append(CloudResource.region.in_(regions))
         if keyword:
             like = f"%{keyword}%"
-            query = query.filter(
+            conditions.append(
                 db.or_(CloudResource.resource_id.ilike(like),
                        CloudResource.resource_name.ilike(like))
             )
+        return conditions
+
+    @staticmethod
+    def list_resources(account_en_name: str, *,
+                       resource_types: Optional[List[str]] = None,
+                       regions: Optional[List[str]] = None,
+                       keyword: Optional[str] = None,
+                       status: Optional[str] = 'active',
+                       page: int = 1, per_page: int = 20) -> Tuple[List[CloudResource], int]:
+        query = CloudResource.query.filter(*CloudResourceDAO._filter_conditions(
+            account_en_name, resource_types=resource_types, regions=regions,
+            keyword=keyword, status=status))
         total = query.count()
         items = query.order_by(CloudResource.id).paginate(page=page, per_page=per_page,
                                                           error_out=False).items
@@ -186,26 +202,34 @@ class CloudResourceDAO:
 
     @staticmethod
     def count_by_group(account_en_name: str, group_by: str,
-                       status: Optional[str] = 'active') -> List[Dict[str, Any]]:
-        """资产表本地聚合：group_by 取 'resource_type' | 'region'。"""
+                       status: Optional[str] = 'active', *,
+                       resource_types: Optional[List[str]] = None,
+                       regions: Optional[List[str]] = None,
+                       keyword: Optional[str] = None) -> List[Dict[str, Any]]:
+        """资产表本地聚合：group_by 取 'resource_type' | 'region'，可叠加筛选。"""
         column = {'resource_type': CloudResource.resource_type,
                   'region': CloudResource.region}[group_by]
-        conditions = [CloudResource.account_en_name == account_en_name]
-        if status and status != 'all':
-            conditions.append(CloudResource.status == status)
         stmt = (
             select(column.label('group_name'), func.count().label('count'))
-            .where(*conditions)
+            .where(*CloudResourceDAO._filter_conditions(
+                account_en_name, resource_types=resource_types, regions=regions,
+                keyword=keyword, status=status))
             .group_by(column)
             .order_by(func.count().desc())
         )
         return [{"group_name": g, "count": c} for g, c in db.session.execute(stmt)]
 
     @staticmethod
-    def count_by_status(account_en_name: str) -> Dict[str, int]:
+    def count_by_status(account_en_name: str, *,
+                        resource_types: Optional[List[str]] = None,
+                        regions: Optional[List[str]] = None,
+                        keyword: Optional[str] = None) -> Dict[str, int]:
+        """按 status 拆分计数（本身即状态维度聚合，不叠加 status 筛选）。"""
         stmt = (
             select(CloudResource.status, func.count())
-            .where(CloudResource.account_en_name == account_en_name)
+            .where(*CloudResourceDAO._filter_conditions(
+                account_en_name, resource_types=resource_types, regions=regions,
+                keyword=keyword, status='all'))
             .group_by(CloudResource.status)
         )
         result = {"active": 0, "gone": 0}
