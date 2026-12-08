@@ -46,7 +46,10 @@ APScheduler==3.11.2
 paramiko==4.0.0
 dnspython==2.8.0
 
-# 运维工具（script/ 下的独立脚本直接 import，非 Web 服务启动必需）
+# 运维工具
+# requests / beautifulsoup4 / html2text / translate：app/services/email_poll_service.py
+# （平台内置邮件轮询）与 script/ 下的独立脚本均直接 import，属 Web 服务运行必需；
+# netifaces 仅 script/EmailForwarder_V2.py 使用（平台版已移除主机信息采集）。
 requests==2.32.5
 beautifulsoup4==4.14.3
 html2text==2025.4.15

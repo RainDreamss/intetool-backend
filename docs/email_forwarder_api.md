@@ -5,7 +5,7 @@
 > **认证方式**: 全部接口需携带 `Authorization: Bearer <token>`（JWT，详见 [auth_api.md](./auth_api.md)）
 > 🔒 **安全约定**: `imap_password`、bot `url`（webhook 含 access_token）、bot `secret`（加签密钥）库内均 Fernet 加密存储（2026-12-06 起）；`imap_password` 与 `secret` 任何响应不回显，`url` 行为不变仍回显。
 
-本模块管理邮件转发引擎（`script/EmailForwarder_V2*.py`）的四类配置资源，关系如下：
+本模块管理邮件转发引擎（平台内置轮询 `app/services/email_poll_service.py`；历史独立脚本 `script/EmailForwarder_V2*.py` 保留至生产切换确认）的四类配置资源，关系如下：
 
 ```
 mailbox（被监控邮箱）
@@ -72,6 +72,7 @@ mailbox（被监控邮箱）
 | `imap_username` | string | IMAP 登录用户名 |
 | `is_active` | bool | 是否启用监控 |
 | `last_check_at` | string \| null | 上次检查时间（引擎写入） |
+| `last_error` | string \| null | 最近一轮轮询失败摘要（≤ 500 字符，引擎写入；成功轮询后清空） |
 | `created_at` / `updated_at` | string | 见 0.4 |
 
 > `imap_password` 仅入不出，任何响应不回显。
@@ -495,3 +496,16 @@ curl -s -X DELETE $BASE/api/forward-rules/$RULE -H "$AUTH" | jq .code
    - 字段更名：`translator` → `enable_translator`；`ding_webhook` / `ding_secret` / `char_limit` → 迁至通知机器人对象（`url` / `secret` / `max_message_bytes`）；`forward-rules` 新增必填 `mailbox_id` / `exec_order` / `bot_id`；新增 `to_*` / `cc_*` 匹配条件与 `at_mobiles`
    - 旧文档中的 `GET /shield-rules/active`、`PUT /shield-rules/{id}/toggle` 不存在（见 4.6 注）；新增 `DELETE /api/shield-rules/cleanup-expired`
    - 创建/更新/删除成功响应 `data` 返回完整对象（旧文档为 `null`）
+
+---
+
+## 8. 邮件轮询（平台内置调度）
+
+邮件轮询由平台进程内调度器执行（APScheduler，`app/utils/scheduler.py`），不再依赖外部 crontab 脚本。开关、间隔与错误通知机器人经 `PUT /api/scheduler/settings` 配置，调度运行语义（单进程、恢复立即重跑、不并发不堆积）见 [scheduler_api.md](./scheduler_api.md)。配置行尚未创建时按出厂默认运行（开启、60 秒、无错误通知机器人），与 GET 接口返回的默认值一致。
+
+- **增量水位**：引擎对每封成功拉取的邮件立即标记 `\Seen`，未读标记本身就是增量水位；平台不额外保存邮件游标，停机不丢邮件。
+- **网络类错误重试**：`socket.timeout` / `ConnectionResetError` / `TimeoutError` 不标记已读，下一轮自动重试；其余处理异常按既有语义标记已读并告警，避免毒邮件死循环。
+- **`last_error`**：邮箱对象新增该字段（仅引擎写入，最近一轮失败摘要，≤ 500 字符）；成功一轮后自动清空，可用它判断邮箱健康状态。
+- **错误通知防刷屏**：仅当 `last_error` 由空变为有值，或错误文本发生变化时，向 `scheduler_settings.error_notify_bot_id` 指定的机器人发送一次通知；同一错误持续存在不重复发送。未配置错误通知机器人时只记日志。
+- **发送限制**：单条消息同时受 `bot.max_message_bytes`（按业务字节预算截断正文）与钉钉 14000 字节协议硬顶两道独立限制。
+- **正文清洗与匹配**：规则匹配使用邮件清洗前的 HTML 原文文本（正则、大小写不敏感），转发正文使用清洗后的纯文本；屏蔽规则先于转发规则生效。

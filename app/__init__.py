@@ -186,7 +186,9 @@ def create_app(config_name=None):
     # （测试进程不启动，不拉线程连真实 IMAP/云 API），详见 app/utils/scheduler.py。
     try:
         from app.utils.scheduler import init_scheduler
-        init_scheduler(app)
+        if init_scheduler(app):
+            from app.utils.scheduler import register_email_poll_job
+            register_email_poll_job(app)
     except Exception as e:
         bootstrap_logger.error(f"Failed to initialize scheduler: {e}", exc_info=True)
         print(f" * App Bootstrap: Error - Failed to initialize scheduler: {e}")

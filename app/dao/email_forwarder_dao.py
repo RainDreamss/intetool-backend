@@ -95,6 +95,7 @@ class MailboxAccountDAO:
             # 注意：不返回密码！
             "is_active": mailbox.is_active,
             "last_check_at": to_iso_utc(mailbox.last_check_at),
+            "last_error": mailbox.last_error,
             "created_at": to_iso_utc(mailbox.created_at),
             "updated_at": to_iso_utc(mailbox.updated_at),
         }

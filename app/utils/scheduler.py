@@ -25,7 +25,7 @@ import threading
 
 logger = logging.getLogger("app.scheduler")
 
-# 邮件轮询 job 句柄（email_poll_service 落地后注册）
+# 邮件轮询 job 句柄（create_app 经 register_email_poll_job 注册，PUT 配置可补注册/改期）
 EMAIL_POLL_JOB_ID = "email_poll"
 
 _scheduler = None       # BackgroundScheduler 单例（单 worker 部署，每进程只有一个 app 实例）
@@ -82,12 +82,61 @@ def is_scheduler_running() -> bool:
     return _scheduler is not None and _scheduler.running
 
 
+def _add_email_poll_job(app, fn, interval_seconds: int) -> None:
+    """挂载邮件轮询 interval job（幂等 replace_existing）。
+
+    next_run_time=now 实现「进程启动即跑一轮 / 停机恢复立即重跑」（2026-12-09
+    拍板）；任务函数在独立 app context 内运行（调度线程无 Flask 上下文）。
+    """
+    from datetime import datetime, timezone
+
+    def _job():
+        with app.app_context():
+            fn()
+
+    _scheduler.add_job(
+        _job,
+        trigger="interval",
+        seconds=interval_seconds,
+        id=EMAIL_POLL_JOB_ID,
+        name="email poll",
+        next_run_time=datetime.now(timezone.utc),
+        replace_existing=True,
+    )
+    logger.info("email poll job registered: every %ss", interval_seconds)
+
+
+def register_email_poll_job(app) -> bool:
+    """create_app 在 init_scheduler 之后调用：按库内配置注册邮件轮询 job。
+
+    读 scheduler_settings 单行（无行用出厂默认）：enabled=false 或调度器未启动
+    则不注册（后续 PUT 开启时由 apply_email_poll_settings 补注册）。
+    返回是否实际注册。
+    """
+    if not is_scheduler_running():
+        return False
+    from app.dao.scheduler_dao import SchedulerSettingsDAO
+    from app.services.email_poll_service import run_email_poll_cycle
+    with app.app_context():
+        row = SchedulerSettingsDAO.get_settings()
+    if row is None:
+        enabled, interval = True, app.config.get("EMAIL_POLL_DEFAULT_INTERVAL_SECONDS", 60)
+    else:
+        enabled, interval = bool(row.email_poll_enabled), int(row.email_poll_interval_seconds)
+    if not enabled:
+        logger.info("email poll job not registered: disabled in scheduler_settings")
+        return False
+    _add_email_poll_job(app, run_email_poll_cycle, interval)
+    return True
+
+
 def apply_email_poll_settings(enabled: bool, interval_seconds: int) -> None:
     """应用邮件轮询配置（scheduler_service 更新配置行提交后调用）。
 
     任何调度器状态下调用都安全：
-    - 调度器未运行（test / 开关关闭）或 job 尚未注册：只记日志，配置在下次
-      注册/启动时生效（注册方读取库内配置行）；
+    - 调度器未运行（test / 开关关闭）：只记日志，配置在下次启动注册时生效；
+    - job 未注册且 enabled=true：按给定值补注册（覆盖「启动时关闭、运行期 PUT
+      开启」场景，即时生效无需重启）；
     - enabled=false：暂停 job；
     - enabled=true：interval 改期为 interval_seconds 并确保恢复运行
       （reschedule_job 即时生效，无需重启进程）。
@@ -98,8 +147,13 @@ def apply_email_poll_settings(enabled: bool, interval_seconds: int) -> None:
         return
     job = _scheduler.get_job(EMAIL_POLL_JOB_ID)
     if job is None:
-        logger.debug("email poll job not registered yet; settings (enabled=%s, interval=%ss) "
-                     "will be honored at registration", enabled, interval_seconds)
+        if enabled:
+            from flask import current_app
+            from app.services.email_poll_service import run_email_poll_cycle
+            _add_email_poll_job(current_app._get_current_object(),
+                                run_email_poll_cycle, interval_seconds)
+        else:
+            logger.debug("email poll job not registered and disabled; nothing to do")
         return
     if not enabled:
         job.pause()

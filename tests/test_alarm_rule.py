@@ -138,7 +138,7 @@ def test_sync_success_rules_and_scopes(client, admin_headers, aliyun_account, pa
             make_assoc('rule-fake002', None, 'ALL', namespace='acs_rds_dashboard'),
         ])
 
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'success'
     assert sync['rule_count'] == 2
@@ -171,7 +171,7 @@ def test_replace_semantics_on_resync(client, admin_headers, aliyun_account, patc
     patched_cid['fetch'] = make_alarm_data(
         rules=[make_rule('rule-a'), make_rule('rule-b')],
         associations=[make_assoc('rule-a', 'i-fake1', 'INSTANCE')])
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     wait_sync(client, admin_headers, body['data']['id'])
 
     # 第二次同步只剩 1 条规则 → 旧规则与旧关联整替消失
@@ -192,7 +192,7 @@ def test_replace_semantics_on_resync(client, admin_headers, aliyun_account, patc
 
 def test_zero_rules_success_with_warning(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_alarm_data(rules=[], associations=[])
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'success'
     assert sync['rule_count'] == 0
@@ -204,7 +204,7 @@ def test_parse_error_rows_produce_warning(client, admin_headers, aliyun_account,
         rules=[make_rule('rule-fake001')],
         associations=[make_assoc('rule-fake001', 'i-fake1', 'INSTANCE'),
                       make_assoc('rule-fake001', None, 'PARSE_ERROR')])
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'success'
     assert sync['scope_counts'] == {'INSTANCE': 1, 'PARSE_ERROR': 1}
@@ -216,7 +216,7 @@ def test_sync_failed_on_adapter_error(client, admin_headers, aliyun_account, pat
         raise RuntimeError('cid said no')
 
     patched_cid['fetch'] = boom
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'failed'
     assert 'cid said no' in sync['error']
@@ -231,7 +231,7 @@ def test_cancel_marks_failed(client, admin_headers, aliyun_account, patched_cid)
 
     patched_cid['fetch'] = slow_fetch
     try:
-        body = post_sync(client, admin_headers, ACCT)
+        body = post_sync_with_retry(client, admin_headers, ACCT)
         sync_id = body['data']['id']
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
@@ -264,7 +264,7 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
 
     patched_cid['fetch'] = slow_fetch
     try:
-        post_sync(client, admin_headers, ACCT)
+        post_sync_with_retry(client, admin_headers, ACCT)
         post_sync(client, admin_headers, ACCT, expect=409)
     finally:
         gate.set()
@@ -292,7 +292,7 @@ def test_sync_requires_oper_role(client, user_headers, aliyun_account):
 
 def test_sync_allows_oper_role(client, oper_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_alarm_data(rules=[make_rule('rule-fake001')])
-    body = post_sync(client, oper_headers, ACCT)
+    body = post_sync_with_retry(client, oper_headers, ACCT)
     sync = wait_sync(client, oper_headers, body['data']['id'])
     assert sync['status'] == 'success'
 

@@ -95,6 +95,7 @@ class MailboxResponse(BaseModel):
     imap_username: str
     is_active: bool
     last_check_at: OptionalUTCDatetime = None
+    last_error: Optional[str] = None
     created_at: UTCDatetime
     updated_at: UTCDatetime
 

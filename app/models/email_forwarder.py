@@ -145,6 +145,7 @@ class MailboxAccount(db.Model):
     # 状态控制
     is_active = db.Column(db.Boolean, default=True, comment='是否启用该邮箱监控')
     last_check_at = db.Column(DateTime6, nullable=True, comment='上次检查时间')
+    last_error = db.Column(db.Text, nullable=True, comment='最近一轮轮询错误摘要；成功轮询后清空')
     created_at = db.Column(DateTime6, default=utcnow)
     updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
 
