@@ -6,8 +6,9 @@
 > 按 profile 过滤后在库内做覆盖判定，产出 `UNCOVERED`（未配规则）与
 > `SUSPECTED_COVERED`（仅被标签/分组规则覆盖，疑似已覆盖）两类 finding。
 >
-> 三组端点：`/api/scans`（扫描任务与结果）、`/api/scan-profiles`（过滤配置）、
-> `/api/alarm-ns-type-map`（Namespace↔资源类型映射元数据）。
+> 四组端点：`/api/scans`（扫描任务与结果）、`/api/scan-profiles`（过滤配置）、
+> `/api/alarm-ns-type-map`（Namespace↔资源类型映射元数据）、
+> `/api/scan-schedules`（每账号一条的定时扫描计划）。
 
 ---
 
@@ -15,7 +16,7 @@
 
 | 项 | 说明 |
 |----|------|
-| **认证** | 🔑 全部接口需 Token；发起/取消扫描需 `admin`/`oper`；profile 与映射表写操作仅 `admin` |
+| **认证** | 🔑 全部接口需 Token；发起/取消扫描、定时计划写操作需 `admin`/`oper`；profile 与映射表写操作仅 `admin` |
 | **账号引用** | 云账号英文名 `account` |
 | **时间字段** | 带 `+00:00` 偏移的 ISO 8601 或 `null`（UTC） |
 | **任务模型** | 扫描为后台任务（通常秒级完成，万级资产也不阻塞请求），202 + 轮询，同资产模块 |
@@ -263,8 +264,8 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 |-----------|--------|----------|
 | 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids |
 | 401 / 403 | `Missing_Token` / `Insufficient_Permissions` | 未登录 / 角色不足 |
-| 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射不存在 |
-| 409 | `Conflict` | 同账号已有扫描在跑；profile/映射重名；取消已结束任务 |
+| 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射 / 定时计划不存在 |
+| 409 | `Conflict` | 同账号已有扫描在跑；profile/映射重名；同账号重复创建定时计划；取消已结束任务 |
 
 ---
 
@@ -279,3 +280,62 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
    （各数组字段标签选择器化，通配白名单支持批量粘贴）。
 4. 导出按钮指向 `GET /api/scans/<id>/export`（带当前 finding_type 筛选参数），
    浏览器原生下载；扫描未成功时按钮置灰（后端 409 兜底）。
+
+---
+
+## 8. 定时扫描计划（scan_schedules）
+
+每个云账号最多一条计划。计划不是扫描任务：到点后由调度器以计划创建人的身份
+发起一次普通扫描任务（复用 `POST /api/scans` 的同一套前置校验与后台任务管线）。
+
+- `GET /api/scan-schedules` —— 列表（全角色；可选 `account` 过滤与 `page`/`per_page` 分页，统一 `items`+`pagination` 外壳）
+- `GET /api/scan-schedules/<id>` —— 单条（全角色）
+- `POST /api/scan-schedules` —— 创建（`admin`/`oper`，201；同账号重复 409）
+- `PUT /api/scan-schedules/<id>` —— 更新（`admin`/`oper`）
+- `DELETE /api/scan-schedules/<id>` —— 删除（`admin`/`oper`）
+
+### 创建请求
+
+```jsonc
+{
+  "account": "aliyun-demo",          // 云账号 en_name（必须存在）
+  "interval_minutes": 60,            // 5 - 10080（7 天）
+  "profile_id": null,                // null = 触发时自动解析
+  "scope": null,                     // null = 默认 {mode: "all"}
+  "enabled": true
+}
+```
+
+`PUT` 可更新 `enabled` / `interval_minutes` / `profile_id` / `scope`，至少提供
+一个有效字段；`profile_id` 与 `scope` 显式传 `null` 表示恢复「自动解析 / 默认范围」
+（可单独提交）；`enabled` / `interval_minutes` 的显式 `null` 视为未提供。
+
+### 响应字段
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | int | 计划 ID |
+| `account_en_name` | string | 云账号 en_name（唯一） |
+| `enabled` | bool | 是否启用（禁用后 tick 不再触发） |
+| `interval_minutes` | int | 扫描间隔（分钟，5-10080） |
+| `profile_id` | int \| null | null = 触发时自动解析（账号级 active → 云级默认 → 空配置） |
+| `scope` | object \| null | null = 默认 `ScanScope`（`{mode: "all"}`）；结构同发起扫描 |
+| `last_run_at` | string \| null | 最近一次**到期尝试**时间（含冲突跳过/失败），UTC ISO 8601 |
+| `last_status` | string \| null | `triggered` / `skipped_in_flight` / `error` |
+| `last_error` | string \| null | 错误摘要（≤500 字符）；成功触发或冲突跳过时清空 |
+| `created_at` / `updated_at` | string | UTC ISO 8601 |
+
+### 到期语义
+
+- 调度器 tick job **每 60 秒**执行一次（注册见 `app/utils/scheduler.py`，
+  业务入口为 `AlarmScanService.run_due_schedules()`）。
+- 到期条件：`last_run_at` 为空，或 `last_run_at + interval_minutes*60 秒 <= now`。
+- `last_run_at` 记录最近一次到期**尝试**的时间，无论结果为触发、冲突跳过还是
+  失败都会更新，避免同一计划在 tick 间反复重试。
+- `last_status` 三种取值：
+  - `triggered`：已成功创建扫描任务（实际执行走后台任务）；
+  - `skipped_in_flight`：该账号已有 pending/running 扫描，本轮正常跳过；
+  - `error`：前置校验失败（如缺可用资产/规则同步）或触发过程异常，详情见 `last_error`。
+- 定时触发与手动扫描**天然互斥**：运行中触发返回 `skipped_in_flight`，不报错、
+  不重复建任务。
+- 单条计划失败不影响其余计划；`run_due_schedules()` 整体不向外抛异常。

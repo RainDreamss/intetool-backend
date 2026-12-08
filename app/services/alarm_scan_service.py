@@ -15,6 +15,7 @@ import fnmatch
 import json
 import logging
 from collections import Counter
+from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -25,7 +26,8 @@ from openpyxl.utils import get_column_letter
 from app import db
 from app.dao.alarm_rule_dao import AlarmRuleResourceDAO, AlarmRuleSyncDAO
 from app.dao.alarm_scan_dao import (NsTypeMapDAO, ScanCandidateDAO, ScanDAO,
-                                    ScanFindingDAO, ScanProfileDAO)
+                                    ScanFindingDAO, ScanProfileDAO,
+                                    ScanScheduleDAO)
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.dao.cloud_resource_dao import ResourceSyncDAO
 from app.exceptions import ConflictError, ResourceNotFoundError, ValidationError
@@ -37,7 +39,10 @@ from app.schemas.alarm_scan_schema import (NsTypeMapCreateRequest,
                                            ScanProfileCreateRequest,
                                            ScanProfileResponse,
                                            ScanProfileUpdateRequest,
-                                           ScanResponse, ScanScope)
+                                           ScanResponse, ScanScheduleCreateRequest,
+                                           ScanScheduleResponse,
+                                           ScanScheduleUpdateRequest,
+                                           ScanScope)
 from app.utils.audit_logger import log_user_action
 from app.utils.task_runner import TaskAlreadyRunning, submit_task
 
@@ -614,3 +619,137 @@ class AlarmScanService:
         db.session.commit()
         log_user_action(action='delete_ns_type_map', operator_id=operator_id,
                         target_type='alarm_ns_type_map', target_id=map_id)
+
+    # ------------------------------------------------------------------
+    # 定时扫描计划（每账号一条）
+    # ------------------------------------------------------------------
+    @classmethod
+    def create_schedule(cls, req: ScanScheduleCreateRequest,
+                        operator_id: Optional[int]) -> ScanScheduleResponse:
+        if not CloudAccountDAO.get_by_en_name(req.account):
+            raise ResourceNotFoundError("CloudAccount", req.account)
+        if req.profile_id is not None and not ScanProfileDAO.get_by_id(req.profile_id):
+            raise ValidationError(
+                f"ScanProfile with ID {req.profile_id} not found")
+        if ScanScheduleDAO.get_by_account(req.account):
+            raise ConflictError(
+                "a scan schedule already exists for this account")
+        schedule = ScanScheduleDAO.create(
+            account_en_name=req.account,
+            interval_minutes=req.interval_minutes,
+            profile_id=req.profile_id,
+            scope=req.scope.model_dump(exclude_none=True) if req.scope else None,
+            enabled=req.enabled,
+            created_by=operator_id)
+        db.session.commit()
+        log_user_action(action='create_scan_schedule', operator_id=operator_id,
+                        target_type='scan_schedule', target_id=schedule.id)
+        return ScanScheduleResponse(**ScanScheduleDAO.serialize(schedule))
+
+    @classmethod
+    def update_schedule(cls, schedule_id: int, req: ScanScheduleUpdateRequest,
+                        operator_id: Optional[int]) -> ScanScheduleResponse:
+        schedule = ScanScheduleDAO.get_by_id(schedule_id)
+        if not schedule:
+            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+        updates: Dict[str, Any] = {}
+        # NOT NULL 列的显式 null 视为未提供（可清除的只有 profile_id / scope，见下）
+        for key in ('enabled', 'interval_minutes'):
+            if key in req.model_fields_set and getattr(req, key) is not None:
+                updates[key] = getattr(req, key)
+        if 'profile_id' in req.model_fields_set:
+            if req.profile_id is not None and not ScanProfileDAO.get_by_id(req.profile_id):
+                raise ValidationError(
+                    f"ScanProfile with ID {req.profile_id} not found")
+            updates['profile_id'] = req.profile_id
+        if 'scope' in req.model_fields_set:
+            updates['scope'] = (
+                req.scope.model_dump(exclude_none=True) if req.scope else None)
+        ScanScheduleDAO.update(schedule, updates)
+        db.session.commit()
+        log_user_action(action='update_scan_schedule', operator_id=operator_id,
+                        target_type='scan_schedule', target_id=schedule.id)
+        return ScanScheduleResponse(**ScanScheduleDAO.serialize(schedule))
+
+    @classmethod
+    def delete_schedule(cls, schedule_id: int,
+                        operator_id: Optional[int]) -> None:
+        schedule = ScanScheduleDAO.get_by_id(schedule_id)
+        if not schedule:
+            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+        ScanScheduleDAO.delete(schedule)
+        db.session.commit()
+        log_user_action(action='delete_scan_schedule', operator_id=operator_id,
+                        target_type='scan_schedule', target_id=schedule_id)
+
+    @classmethod
+    def get_schedule(cls, schedule_id: int) -> ScanScheduleResponse:
+        schedule = ScanScheduleDAO.get_by_id(schedule_id)
+        if not schedule:
+            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+        return ScanScheduleResponse(**ScanScheduleDAO.serialize(schedule))
+
+    @classmethod
+    def list_schedules(cls, account_en_name: Optional[str], page: int,
+                       per_page: int) -> Tuple[List[ScanScheduleResponse], int]:
+        schedules, total = ScanScheduleDAO.list_schedules(
+            account_en_name=account_en_name, page=page, per_page=per_page)
+        return [ScanScheduleResponse(**ScanScheduleDAO.serialize(s))
+                for s in schedules], total
+
+    @classmethod
+    def run_due_schedules(cls) -> None:
+        """调度器 tick 入口：触发所有已到期的启用计划（绝不外抛异常）。
+
+        由 app/utils/scheduler.py 的 tick job 每 60s 调用一次（调度器文件负责
+        注册，本函数只实现「查到期 → 触发」）。到期判定：last_run_at 为空，或
+        last_run_at + interval_minutes*60 秒 <= 当前 naive UTC。
+
+        每条计划独立 try/except（单条失败不影响其余），结果写回 last_run_at
+        （无论 triggered / skipped_in_flight / error 都更新，防止 tick 重试风暴）
+        与 last_status / last_error。定时触发复用 start_scan：运行中冲突记为
+        skipped_in_flight（定时与手动天然互斥，不视为错误）。
+        """
+        try:
+            now = _utcnow()
+            for schedule in ScanScheduleDAO.list_enabled():
+                schedule_id = schedule.id
+                try:
+                    last_run_at = schedule.last_run_at
+                    if last_run_at is not None:
+                        due_at = last_run_at + timedelta(
+                            seconds=schedule.interval_minutes * 60)
+                        if due_at > now:
+                            continue
+
+                    status, error = 'triggered', None
+                    try:
+                        cls.start_scan(
+                            account_en_name=schedule.account_en_name,
+                            operator_id=schedule.created_by,
+                            profile_id=schedule.profile_id,
+                            scope=ScanScope(**(schedule.scope or {})))
+                    except ConflictError:
+                        status, error = 'skipped_in_flight', None
+                    except (ValidationError, ResourceNotFoundError) as exc:
+                        status, error = 'error', str(exc)[:500]
+                    except Exception as exc:  # noqa: BLE001 —— 单条计划全兜底
+                        db.session.rollback()
+                        logger.exception(
+                            "scan schedule #%s failed unexpectedly", schedule_id)
+                        status, error = 'error', str(exc)[:500]
+
+                    schedule = ScanScheduleDAO.get_by_id(schedule_id)
+                    if schedule is None:
+                        continue
+                    schedule.last_run_at = now
+                    schedule.last_status = status
+                    schedule.last_error = error
+                    db.session.commit()
+                except Exception:  # noqa: BLE001 —— 单条计划写入失败不影响其余
+                    db.session.rollback()
+                    logger.exception(
+                        "failed to process scan schedule #%s", schedule_id)
+        except Exception:  # noqa: BLE001 —— tick 入口绝不外抛
+            db.session.rollback()
+            logger.exception("scan schedule tick failed")

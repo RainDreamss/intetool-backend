@@ -1,7 +1,7 @@
 # app/models/alarm_scan.py
 """告警扫描模型（2026-12 告警扫描平台化 Phase 3）。
 
-四张表：
+五张表：
 - scan_profiles：老脚本硬编码业务过滤规则的 profile 化（per 云+账号 JSON 配置，
   种子数据经 API 录入不入仓库——内含真实资源 ID，脱敏红线）
 - scans：扫描任务行（状态机列约定见 app/utils/task_runner.py）+ 结果统计
@@ -9,10 +9,11 @@
   覆盖，finding 复制后扫描结果永久可复现）
 - alarm_ns_type_maps：告警 Namespace ↔ 资源类型映射元数据（ALL/TAG/GROUP
   覆盖判定的依据；种子 JSON 随代码入仓库——公开元数据，启动时幂等灌入）
+- scan_schedules：每账号一条的定时扫描计划（调度器 tick 到点触发，不建任务行）
 """
 from datetime import datetime, timezone
 
-from sqlalchemy import (Boolean, Column, Index, Integer, String,
+from sqlalchemy import (JSON, Boolean, Column, Index, Integer, String,
                         Text, UniqueConstraint)
 
 from app import db
@@ -139,6 +140,37 @@ class AlarmNsTypeMap(db.Model):
 
     def __repr__(self):
         return f"<AlarmNsTypeMap(id={self.id}, {self.provider}:{self.namespace} -> {self.resource_type_pattern})>"
+
+
+class ScanSchedule(db.Model):
+    """定时扫描计划（每账号一条，account_en_name 唯一）。
+
+    不是任务实体：不由 task_runner 管理、不建扫描任务行。调度器 tick job 每
+    60s 调 AlarmScanService.run_due_schedules()，到点后复用 start_scan 发起
+    普通扫描任务（定时/手动天然互斥：运行中触发记为 skipped_in_flight）。
+
+    last_run_at 是「最近一次到期**尝试**」时间（含冲突跳过/失败），用于计算
+    下次到期与防止 tick 重试风暴；last_status 取值 triggered / skipped_in_flight
+    / error。
+    """
+    __tablename__ = 'scan_schedules'
+    __bind_key__ = 'InteTool'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_en_name = Column(String(100), nullable=False, unique=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    interval_minutes = Column(Integer, nullable=False)
+    profile_id = Column(Integer)                    # NULL = 触发时自动解析
+    scope = Column(JSON)                            # NULL = 默认 ScanScope（mode=all）
+    last_run_at = Column(DateTime6)                 # 最近一次到期尝试（含跳过/失败）
+    last_status = Column(String(32))                # triggered / skipped_in_flight / error
+    last_error = Column(Text)                       # 错误摘要（≤500 字符，成功触发清空）
+    created_by = Column(Integer)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime6, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self):
+        return f"<ScanSchedule(id={self.id}, account='{self.account_en_name}', interval={self.interval_minutes}m, enabled={self.enabled})>"
 
 
 # 崩溃恢复注册

@@ -15,6 +15,9 @@ from app.schemas.alarm_scan_schema import (FindingListQuery,
                                            ScanListQuery, ScanProfileListQuery,
                                            ScanProfileCreateRequest,
                                            ScanProfileUpdateRequest,
+                                           ScanScheduleCreateRequest,
+                                           ScanScheduleListQuery,
+                                           ScanScheduleUpdateRequest,
                                            ScanStartRequest)
 from app.services.alarm_scan_service import AlarmScanService
 from app.services.auth_service import require_auth, require_role
@@ -202,4 +205,61 @@ def update_ns_map(map_id):
 def delete_ns_map(map_id):
     current = request.current_user
     AlarmScanService.delete_ns_map(map_id, operator_id=current['id'])
+    return api_response(message="Deleted")
+
+
+# ---------------------------------------------------------------------------
+# 定时扫描计划（调度器 tick 到点触发，见 app/utils/scheduler.py）
+# ---------------------------------------------------------------------------
+
+@bp.route('/scan-schedules', methods=['GET'])
+@require_auth
+def list_scan_schedules():
+    query = ScanScheduleListQuery(**request.args)
+    items, total = AlarmScanService.list_schedules(
+        account_en_name=query.account, page=query.page, per_page=query.per_page)
+    return api_response_pagination(items=items, total=total,
+                                   page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scan-schedules/<int:schedule_id>', methods=['GET'])
+@require_auth
+def get_scan_schedule(schedule_id):
+    schedule = AlarmScanService.get_schedule(schedule_id)
+    return api_response(data=schedule.model_dump(mode="json"))
+
+
+@bp.route('/scan-schedules', methods=['POST'])
+@require_auth
+@require_role(['admin', 'oper'])
+def create_scan_schedule():
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = ScanScheduleCreateRequest(**data)
+    current = request.current_user
+    schedule = AlarmScanService.create_schedule(req, operator_id=current['id'])
+    return api_response(status=201, data=schedule.model_dump(mode="json"))
+
+
+@bp.route('/scan-schedules/<int:schedule_id>', methods=['PUT'])
+@require_auth
+@require_role(['admin', 'oper'])
+def update_scan_schedule(schedule_id):
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('Body required')
+    req = ScanScheduleUpdateRequest(**data)
+    current = request.current_user
+    schedule = AlarmScanService.update_schedule(
+        schedule_id, req, operator_id=current['id'])
+    return api_response(data=schedule.model_dump(mode="json"))
+
+
+@bp.route('/scan-schedules/<int:schedule_id>', methods=['DELETE'])
+@require_auth
+@require_role(['admin', 'oper'])
+def delete_scan_schedule(schedule_id):
+    current = request.current_user
+    AlarmScanService.delete_schedule(schedule_id, operator_id=current['id'])
     return api_response(message="Deleted")

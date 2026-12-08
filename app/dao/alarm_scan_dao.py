@@ -17,7 +17,7 @@ from sqlalchemy import and_, func, literal, or_, select
 from app import db
 from app.models.alarm_rule import AlarmRule, AlarmRuleResource
 from app.models.alarm_scan import (AlarmNsTypeMap, Scan, ScanFinding,
-                                   ScanProfile)
+                                   ScanProfile, ScanSchedule, _utcnow)
 from app.models.cloud_resource import CloudResource
 from app.utils.time_util import to_iso_utc
 
@@ -110,6 +110,90 @@ class ScanProfileDAO:
             "created_by": profile.created_by,
             "created_at": to_iso_utc(profile.created_at),
             "updated_at": to_iso_utc(profile.updated_at),
+        }
+
+
+class ScanScheduleDAO:
+    """定时扫描计划 CRUD。
+
+    到期判定刻意不在 SQL 做（SQLite/MySQL 日期运算方言差异），由 service 在
+    Python 端按 last_run_at + interval_minutes 计算；这里只提供启用行枚举。
+    """
+    _UPDATABLE_FIELDS = ('enabled', 'interval_minutes', 'profile_id', 'scope')
+
+    @staticmethod
+    def list_schedules(account_en_name: Optional[str] = None,
+                       page: int = 1, per_page: int = 20
+                       ) -> Tuple[List[ScanSchedule], int]:
+        query = ScanSchedule.query
+        if account_en_name:
+            query = query.filter_by(account_en_name=account_en_name)
+        query = query.order_by(ScanSchedule.id)
+        total = query.count()
+        items = query.paginate(page=page, per_page=per_page, error_out=False).items
+        return items, total
+
+    @staticmethod
+    def get_by_id(schedule_id: int) -> Optional[ScanSchedule]:
+        return db.session.get(ScanSchedule, schedule_id)
+
+    @staticmethod
+    def get_by_account(account_en_name: str) -> Optional[ScanSchedule]:
+        return ScanSchedule.query.filter_by(
+            account_en_name=account_en_name).first()
+
+    @staticmethod
+    def create(account_en_name: str, interval_minutes: int, *,
+               profile_id: Optional[int] = None,
+               scope: Optional[Dict[str, Any]] = None,
+               enabled: bool = True,
+               created_by: Optional[int] = None) -> ScanSchedule:
+        schedule = ScanSchedule(
+            account_en_name=account_en_name,
+            interval_minutes=interval_minutes,
+            profile_id=profile_id,
+            scope=scope,
+            enabled=enabled,
+            created_by=created_by)
+        db.session.add(schedule)
+        db.session.flush()
+        return schedule
+
+    @staticmethod
+    def update(schedule: ScanSchedule, data: Dict[str, Any]) -> ScanSchedule:
+        """按白名单更新字段（data 只含显式提供的键，None 表示清除）。"""
+        for key in ScanScheduleDAO._UPDATABLE_FIELDS:
+            if key in data:
+                setattr(schedule, key, data[key])
+        schedule.updated_at = _utcnow()
+        db.session.add(schedule)
+        return schedule
+
+    @staticmethod
+    def delete(schedule: ScanSchedule) -> None:
+        db.session.delete(schedule)
+
+    @staticmethod
+    def list_enabled() -> List[ScanSchedule]:
+        return (ScanSchedule.query
+                .filter_by(enabled=True)
+                .order_by(ScanSchedule.id)
+                .all())
+
+    @staticmethod
+    def serialize(schedule: ScanSchedule) -> Dict[str, Any]:
+        return {
+            "id": schedule.id,
+            "account_en_name": schedule.account_en_name,
+            "enabled": bool(schedule.enabled),
+            "interval_minutes": schedule.interval_minutes,
+            "profile_id": schedule.profile_id,
+            "scope": schedule.scope,
+            "last_run_at": to_iso_utc(schedule.last_run_at),
+            "last_status": schedule.last_status,
+            "last_error": schedule.last_error,
+            "created_at": to_iso_utc(schedule.created_at),
+            "updated_at": to_iso_utc(schedule.updated_at),
         }
 
 

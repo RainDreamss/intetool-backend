@@ -28,6 +28,10 @@ logger = logging.getLogger("app.scheduler")
 # 邮件轮询 job 句柄（create_app 经 register_email_poll_job 注册，PUT 配置可补注册/改期）
 EMAIL_POLL_JOB_ID = "email_poll"
 
+# 定时扫描 tick job（固定检查粒度，不可配；扫描计划本身存 scan_schedules 表）
+SCAN_TICK_JOB_ID = "scan_schedule_tick"
+SCAN_TICK_SECONDS = 60
+
 _scheduler = None       # BackgroundScheduler 单例（单 worker 部署，每进程只有一个 app 实例）
 _lock = threading.Lock()
 
@@ -127,6 +131,38 @@ def register_email_poll_job(app) -> bool:
         logger.info("email poll job not registered: disabled in scheduler_settings")
         return False
     _add_email_poll_job(app, run_email_poll_cycle, interval)
+    return True
+
+
+def register_scan_tick_job(app) -> bool:
+    """create_app 在 init_scheduler 之后调用：注册定时扫描 tick job（幂等）。
+
+    固定每 SCAN_TICK_SECONDS 一拍，每拍调 AlarmScanService.run_due_schedules()
+    遍历 scan_schedules 表，把到期计划逐个交给 start_scan（在飞的按冲突跳过；
+    last_run_at 每次到期尝试都更新，防 tick 重试风暴）。tick 间隔不开放配置：
+    它是检查粒度而非业务周期，业务周期在每条计划的 interval_minutes
+    （前端经 /api/scan-schedules 配置，见 docs/alarm_scan_api.md）。
+    """
+    if not is_scheduler_running():
+        return False
+    from datetime import datetime, timezone
+
+    def _job():
+        # 惰性 import：注册期不依赖 service 模块的导入顺序
+        from app.services.alarm_scan_service import AlarmScanService
+        with app.app_context():
+            AlarmScanService.run_due_schedules()
+
+    _scheduler.add_job(
+        _job,
+        trigger="interval",
+        seconds=SCAN_TICK_SECONDS,
+        id=SCAN_TICK_JOB_ID,
+        name="scan schedule tick",
+        next_run_time=datetime.now(timezone.utc),
+        replace_existing=True,
+    )
+    logger.info("scan schedule tick job registered: every %ss", SCAN_TICK_SECONDS)
     return True
 
 

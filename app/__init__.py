@@ -187,8 +187,9 @@ def create_app(config_name=None):
     try:
         from app.utils.scheduler import init_scheduler
         if init_scheduler(app):
-            from app.utils.scheduler import register_email_poll_job
+            from app.utils.scheduler import register_email_poll_job, register_scan_tick_job
             register_email_poll_job(app)
+            register_scan_tick_job(app)
     except Exception as e:
         bootstrap_logger.error(f"Failed to initialize scheduler: {e}", exc_info=True)
         print(f" * App Bootstrap: Error - Failed to initialize scheduler: {e}")

@@ -19,7 +19,7 @@
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
 | [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
 | [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（当前支持阿里云）🆕 |
-| [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射 🆕 |
+| [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map`、`/api/scan-schedules` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射、定时扫描计划 🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |

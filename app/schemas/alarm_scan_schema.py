@@ -88,6 +88,53 @@ class ScanStartRequest(BaseModel):
     scope: ScanScope = Field(default_factory=ScanScope)
 
 
+class ScanScheduleCreateRequest(BaseModel):
+    """创建定时扫描计划（每账号一条）。"""
+    account: str = Field(..., min_length=1, max_length=100)
+    interval_minutes: int = Field(..., ge=5, le=10080,
+                                  description="扫描间隔（分钟），5 分钟 - 7 天")
+    profile_id: Optional[int] = None
+    scope: Optional[ScanScope] = Field(
+        default=None, description="缺省 = ScanScope 默认值（mode=all）")
+    enabled: bool = True
+
+
+class ScanScheduleUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    interval_minutes: Optional[int] = Field(default=None, ge=5, le=10080)
+    profile_id: Optional[int] = None
+    scope: Optional[ScanScope] = None
+
+    @model_validator(mode='after')
+    def _require_effective_field(self):
+        # profile_id / scope 的显式 null 是「清除」这一有效操作（可单独提交）；
+        # enabled / interval_minutes 为 NOT NULL 列，null 只视为未提供
+        if all(value is None for value in (
+                self.enabled, self.interval_minutes,
+                self.profile_id, self.scope)) and not (
+                {'profile_id', 'scope'} & self.model_fields_set):
+            raise ValueError('至少提供一个可更新字段')
+        return self
+
+
+class ScanScheduleListQuery(PaginationQuery):
+    account: Optional[str] = Field(default=None, max_length=100)
+
+
+class ScanScheduleResponse(BaseModel):
+    id: int
+    account_en_name: str
+    enabled: bool
+    interval_minutes: int
+    profile_id: Optional[int] = None
+    scope: Optional[ScanScope] = None
+    last_run_at: OptionalUTCDatetime = None
+    last_status: Optional[str] = None
+    last_error: Optional[str] = None
+    created_at: OptionalUTCDatetime = None
+    updated_at: OptionalUTCDatetime = None
+
+
 class ScanListQuery(PaginationQuery):
     account: Optional[str] = Field(default=None, max_length=100)
 
