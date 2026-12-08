@@ -30,7 +30,7 @@ cryptography==44.0.3
 # 发行名 crazy-cloud-instance-handler，导入名 cloudinstancehandler。
 # 开发态为本地 editable 安装（../CloudInstanceHandler），此行供 Docker/CI 全新安装用。
 # CID 自身依赖（各云厂商 SDK、pandas、openpyxl 等）由其 setup.py 声明，随安装带入，不在此重复。
-crazy-cloud-instance-handler @ git+https://github.com/RainReam233/CloudInstanceHandler.git@v2.1.0
+crazy-cloud-instance-handler @ git+https://github.com/RainDreamss/CloudInstanceHandler.git@v2.1.0
 
 # 数据处理
 # 后端 app/services 与 app/utils 直接 import pandas；CID 也依赖 pandas，但本仓库为直接使用方，故显式列出

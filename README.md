@@ -1,6 +1,6 @@
 # InteTool · 多云运维工具系统
 
-InteTool 是一套**面向多云环境的内网云运维工具系统**（Web 工具集）：Flask 单一后端 + 多个相对独立的业务模块，统一鉴权、统一响应结构、统一异常处理；多云调用底层依赖自研 SDK 集成包 [CloudInstanceHandler](https://github.com/RainReam233/CloudInstanceHandler)（阿里云 / 华为云 / 火山云 / 腾讯云）。
+InteTool 是一套**面向多云环境的内网云运维工具系统**（Web 工具集）：Flask 单一后端 + 多个相对独立的业务模块，统一鉴权、统一响应结构、统一异常处理；多云调用底层依赖自研 SDK 集成包 [CloudInstanceHandler](https://github.com/RainDreamss/CloudInstanceHandler)（阿里云 / 华为云 / 火山云 / 腾讯云）。
 
 > 本仓库源自作者前公司的生产代码副本，现转入个人维护。部署形态见 [`docs/deployment.md`](docs/deployment.md)。
 

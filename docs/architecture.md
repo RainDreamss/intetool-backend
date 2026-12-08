@@ -97,7 +97,7 @@ models（app/models/*.py）        模型层：flask_sqlalchemy Model 定义（O
 
 ### 4.1 CloudInstanceHandler（多云 SDK 集成包，自研）
 
-- 仓库：<https://github.com/RainReam233/CloudInstanceHandler>（本地路径 `../CloudInstanceHandler`，经共享 venv editable 安装；曾以 git submodule 形式挂在本仓库内，现已移除）。
+- 仓库：<https://github.com/RainDreamss/CloudInstanceHandler>（本地路径 `../CloudInstanceHandler`，经共享 venv editable 安装；曾以 git submodule 形式挂在本仓库内，现已移除）。
 - 覆盖厂商：阿里云（aliyun）、华为云（hwyun）、火山云（volcengine）、腾讯云（tencentcloud），另有 `common` 公共层。
 - 在 InteTool 中的典型用法：service 层读取 `cloud_account` 表中的 AK/SK，构造对应厂商客户端（如 `cloudinstancehandler.aliyun.ECS.ECS(access_key=..., secret_key=...)`），多为 **async** 接口（`asyncio.run(...)` 调用）。
 - **新增云能力时的工作流**：先在 CloudInstanceHandler 中封装 SDK → InteTool 的 service 层调用 → schemas 层定义统一出参契约。

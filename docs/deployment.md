@@ -1,6 +1,6 @@
 # 部署与运维
 
-> 配置项清单与说明见 [`.env.example`](../.env.example)（唯一声明处 `settings.py`，取值优先级 进程 env > `.env` > 代码默认值）。快速开始见 [`../README.md`](../README.md)；前端部署见 [前端 deployment.md](https://github.com/RainReam233/intetool-front/blob/main/docs/deployment.md)。
+> 配置项清单与说明见 [`.env.example`](../.env.example)（唯一声明处 `settings.py`，取值优先级 进程 env > `.env` > 代码默认值）。快速开始见 [`../README.md`](../README.md)；前端部署见 [前端 deployment.md](https://github.com/RainDreamss/intetool-front/blob/main/docs/deployment.md)。
 
 ---
 
@@ -88,7 +88,7 @@ sudo systemctl stop intetool       # 测试完停止（PartOf 耦合连带停 my
 1. `.env` 设 `APP_PROFILE=standalone`、`DB_BACKEND=mysql`，目录类配置改绝对路径；两把密钥**必须显式生成注入**（生成命令见 `.env.example` 注释）。轮换影响：`SECRET_KEY` 只作废已签发 token；`DATA_ENCRYPTION_KEY` 会使库内既有密文（SSH 密码等）不可解，需先迁移
 2. 首次启动自动创建 `admin` 用户并在控制台打印 12 位随机临时密码，**需立即登录修改**
 3. 依赖以 `requirements.txt` 为准（`pip install -r requirements.txt`；CID 行为 git 源引用，部署机需能访问 GitHub）；多云调用依赖自研包 `cloudinstancehandler`（见 [architecture.md](architecture.md#41-cloudinstancehandler多云-sdk-集成包自研)）
-4. nginx 反代与前端托管配置见 [前端 deployment.md](https://github.com/RainReam233/intetool-front/blob/main/docs/deployment.md)
+4. nginx 反代与前端托管配置见 [前端 deployment.md](https://github.com/RainDreamss/intetool-front/blob/main/docs/deployment.md)
 
 ---
 
