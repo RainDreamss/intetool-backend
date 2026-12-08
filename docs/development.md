@@ -33,6 +33,8 @@
 - DAO 不 commit；事务边界由 `@with_transaction` 或路由层显式控制。
 - 时间契约：库内存 naive UTC（列类型等同 MySQL DATETIME，禁用 TIMESTAMP——其会话时区隐转与 SQLite 行为分叉）；对外一律输出带 `+00:00` 偏移的 ISO 8601 或 `null`。序列化收口 `app/utils/time_util.py`：Pydantic 响应模型用 `UTCDatetime` / `OptionalUTCDatetime`（common_schema），DAO 手工序列化用 `to_iso_utc`，禁止裸 `.isoformat()`；用户提交的带时区时间写库前经 `to_naive_utc` 归一化。
 - 响应序列化一律 `model_dump(mode="json")`（python 模式泄漏 datetime，被 jsonify 渲染成 RFC 1123）；**入参侧** dump（构造写库数据，如 `request.model_dump()`）保持 python 模式。
+- 双后端兼容纪律（2026-12-07 定：MySQL 为开发/测试主线，SQLite 保留为兜底，`DB_BACKEND` 显式切换）：① String 列必须带长度（MySQL DDL 拒绝无长度 VARCHAR，切库当天曾致 create_all 启动失败）；② 时间列一律用 `app/models/base.py` 的 `DateTime6`，不要裸 `DateTime`（MySQL variant DATETIME(fsp=6) 保微秒，默认 DATETIME(0) 会把微秒四舍五入到秒）；③ SQL 用可移植写法，不用方言专属函数（扫描链路的 NOT EXISTS 相关子查询、嵌套 EXISTS、Core UPDATE...WHERE 已在两端实测一致；`at_mobiles` 的 mysql JSON 类型为存量孤例，SQLite 下自动退化为通用 JSON 存 TEXT，两端可用，新代码不要效仿）。
+- schema 变更没有迁移工具（flask-migrate 未启用）：`create_all` 只建缺失表、从不 ALTER 已有表——改模型列定义后，MySQL 活库必须手工 DDL；SQLite 开发库可删库重建。`database/InteTool.db` 是切库日（2026-12-06）的冻结快照，仅作应急回退参考（回退方式：`Temp/mysql-migration-2026-12-06/env.backup-20261206` 覆盖回 `.env` 后重启，仅当日数据），不随后续 schema 演进，勿当作第二数据源。
 
 ---
 
