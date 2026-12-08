@@ -181,6 +181,16 @@ def create_app(config_name=None):
         bootstrap_logger.error(f"Failed to seed alarm ns-type map: {e}", exc_info=True)
         print(f" * App Bootstrap: Error - Failed to seed alarm ns-type map: {e}")
 
+    # === 进程内调度器（APScheduler：邮件轮询 / 定时扫描触发等常驻周期任务）===
+    # 唯一收口；内部已按 SCHEDULER_ENABLED 与 APP_PROFILE=test 门禁
+    # （测试进程不启动，不拉线程连真实 IMAP/云 API），详见 app/utils/scheduler.py。
+    try:
+        from app.utils.scheduler import init_scheduler
+        init_scheduler(app)
+    except Exception as e:
+        bootstrap_logger.error(f"Failed to initialize scheduler: {e}", exc_info=True)
+        print(f" * App Bootstrap: Error - Failed to initialize scheduler: {e}")
+
     return app
 
 # 多线程异常钩子

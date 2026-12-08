@@ -23,6 +23,7 @@
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
+| [scheduler_api.md](./scheduler_api.md) | `scheduler.py` | `/api/scheduler` | 进程内调度器配置：邮件轮询开关/间隔/错误通知机器人（PUT 即时生效；恢复立即重跑/不并发不堆积语义见文档）🆕 |
 | [op_system_api.md](./op_system_api.md) | `op_system.py` | `/api/op-system` | 旧 OP 资产系统主机查询、ping/DNS 拨测 |
 | [op_system_tag_design.md](./op_system_tag_design.md) | 设计文档 | — | OP 资产标签系统设计（字典 + 按 key JSON，Fseries 关联） 🚧 待实施 |
 | [system_api.md](./system_api.md) | `health.py` | `/` | 系统接口：健康检查 |

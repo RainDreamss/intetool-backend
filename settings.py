@@ -77,6 +77,14 @@ class Settings(BaseSettings):
     sync_default_page_size: int = 100       # 明细分页大小（各云上限不同，适配层钳制）
     sync_default_sleep_seconds: float = 2.0  # 页间限流休眠
 
+    # --- 调度基建（app/utils/scheduler.py，进程内 APScheduler 定时器）---
+    # 常驻周期任务总开关（邮件轮询 / 定时扫描触发）。APP_PROFILE=test 时另有
+    # init_scheduler 内部门禁强制不启动（pytest 隔离红线：不拉线程连真实 IMAP/云 API）
+    scheduler_enabled: bool = True
+    # 邮件轮询间隔的出厂默认（秒）。仅 scheduler_settings 表无行时使用；
+    # 运行值以库内为准，前端经 PUT /api/scheduler/settings 修改（校验下限 5 上限 3600）
+    email_poll_default_interval_seconds: int = 60
+
     # --- 派生值（不从 env 读）---
     @property
     def resolved_debug(self) -> bool:

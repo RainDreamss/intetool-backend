@@ -38,6 +38,10 @@ pandas==2.3.2
 # 扫描结果 Excel 导出直接 import openpyxl（CID 亦依赖，本仓库为直接使用方，故显式列出）
 openpyxl==3.1.5
 
+# 调度（进程内常驻周期任务：邮件轮询 / 定时扫描触发，见 app/utils/scheduler.py）
+# 4.x 为不兼容重写版（全新 Scheduler/schedule API），锁 3.x
+APScheduler==3.11.2
+
 # 网络与系统
 paramiko==4.0.0
 dnspython==2.8.0

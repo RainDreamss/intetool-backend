@@ -92,4 +92,7 @@ def build_flask_config(config_name: str = None) -> dict:
         "SYNC_CONSISTENCY_TOLERANCE": s.sync_consistency_tolerance,
         "SYNC_DEFAULT_PAGE_SIZE": s.sync_default_page_size,
         "SYNC_DEFAULT_SLEEP_SECONDS": s.sync_default_sleep_seconds,
+        # 调度基建（进程内 APScheduler），声明见 settings.py
+        "SCHEDULER_ENABLED": s.scheduler_enabled,
+        "EMAIL_POLL_DEFAULT_INTERVAL_SECONDS": s.email_poll_default_interval_seconds,
     }
