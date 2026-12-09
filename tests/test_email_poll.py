@@ -58,6 +58,7 @@ def fake_imap(monkeypatch):
         instances=[],
         messages={},
         fetch_error=None,          # 异常实例或 callable
+        fail_login_servers=set(),  # 这些 server 的 login 直接抛错（多邮箱隔离测试用）
         search_status="OK",
         store_calls=[],
         logout_count=0,
@@ -74,6 +75,8 @@ def fake_imap(monkeypatch):
             state.instances.append(self)
 
         def login(self, username, password):
+            if self.server in state.fail_login_servers:
+                raise ConnectionRefusedError("fake connection refused")
             self.login_args = (username, password)
             return "OK", [b"logged-in"]
 
@@ -181,12 +184,13 @@ def _create_bot(name="pytest-forward-bot", url=FAKE_BOT_URL,
     return bot
 
 
-def _create_mailbox():
+def _create_mailbox(server=FAKE_IMAP_SERVER, email=FAKE_MAILBOX_EMAIL,
+                    username=None):
     mailbox = MailboxAccount(
-        email_address=FAKE_MAILBOX_EMAIL,
+        email_address=email,
         description="pytest fake mailbox",
-        imap_server=FAKE_IMAP_SERVER,
-        imap_username=FAKE_IMAP_USER,
+        imap_server=server,
+        imap_username=username or email,
         is_active=True,
     )
     mailbox.imap_password = FAKE_IMAP_PASSWORD
@@ -429,6 +433,48 @@ def test_network_error_keeps_unread_and_notifies_once(app, fake_imap, fake_post)
 # ---------------------------------------------------------------------------
 # 8. 失败后成功一轮：last_error 清空
 # ---------------------------------------------------------------------------
+
+def test_one_mailbox_failure_does_not_block_others(app, fake_imap, fake_post):
+    """同轮多邮箱异常隔离：前一个 login 失败记 last_error，后一个照常轮询转发。"""
+    with app.app_context():
+        bot = _create_bot()
+        bad = _create_mailbox(server="imap-bad.example.com",
+                              email="fake-bad@example.com")
+        good = _create_mailbox(server="imap-good.example.com",
+                               email="fake-good@example.com")
+        _create_forward_rule(bad.id, bot.id)
+        _create_forward_rule(good.id, bot.id)
+        _create_settings()
+        bad_id, good_id = bad.id, good.id
+
+    fake_imap.fail_login_servers.add("imap-bad.example.com")
+    fake_imap.messages[b"1"] = _email_bytes()
+    _run(app)
+
+    with app.app_context():
+        bad_row = db.session.get(MailboxAccount, bad_id)
+        good_row = db.session.get(MailboxAccount, good_id)
+        assert bad_row.last_check_at is None
+        assert "fake connection refused" in bad_row.last_error
+        assert good_row.last_check_at is not None
+        assert good_row.last_error is None
+    # 失败邮箱之后的邮箱邮件照常转发
+    assert len(fake_post.calls) == 1
+    assert "> HitRule:" in _text(fake_post.calls[0])
+
+
+def test_translator_session_gets_timeout():
+    """translate 库自身零超时 → holder 构造后注入 session 默认 timeout（挂死护栏）。"""
+    import functools
+
+    from app.services.email_poll_service import (
+        TRANSLATE_HTTP_TIMEOUT_SECONDS, _TranslatorHolder)
+
+    translator = _TranslatorHolder().get()   # 真实构造，仅建对象不联网
+    session = translator.provider.session
+    assert isinstance(session.request, functools.partial)
+    assert session.request.keywords.get('timeout') == TRANSLATE_HTTP_TIMEOUT_SECONDS
+
 
 def test_success_after_failure_clears_last_error(app, fake_imap, fake_post):
     with app.app_context():

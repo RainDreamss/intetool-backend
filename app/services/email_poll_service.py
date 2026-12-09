@@ -6,7 +6,8 @@
 context）；函数内部任何异常只记日志、绝不上抛，调度线程不能被打死。
 
 相对外部 crontab 脚本的**必改项**（行为规格 §11）：
-- IMAP / 钉钉 HTTP 均显式传超时；
+- IMAP / 钉钉 HTTP 均显式传超时；translate 库自身零超时，构造后给其
+  provider session 注入默认 timeout（挂死端点会永久阻塞轮询线程）；
 - 钉钉失败分支不再引用未定义的 e / error_msg（原脚本实际会 NameError）；
 - 配置加载失败绝不 sys.exit；
 - 页脚不泄漏主机 IP / 脚本路径，也不再依赖 env webhook / secret；
@@ -25,6 +26,7 @@ context）；函数内部任何异常只记日志、绝不上抛，调度线程�
 import base64
 import datetime
 import email as email_lib
+import functools
 import hashlib
 import hmac
 import imaplib
@@ -58,6 +60,10 @@ logger = logging.getLogger("app.email_poll")
 # - 钉钉 HTTP 同理，且错误通知本身也走这条发送链路，不能无限等。
 IMAP_TIMEOUT_SECONDS = 30
 DING_HTTP_TIMEOUT_SECONDS = 10
+
+# translate 库（3.8.0）内部 HTTP 调用全部不带 timeout，端点挂起会永久阻塞
+# 轮询线程（max_instances=1 下等于整个邮件轮询停摆），构造后注入此默认值
+TRANSLATE_HTTP_TIMEOUT_SECONDS = 15
 
 # 钉钉 markdown 单条消息的协议硬顶（与 bot.max_message_bytes 是两道独立限制）
 DING_MESSAGE_HARD_LIMIT_BYTES = 14000
@@ -269,6 +275,21 @@ def _send_error_notification(error_bot, title, message):
 # 每轮懒构造的翻译器
 # ---------------------------------------------------------------------------
 
+def _apply_session_timeout(translator) -> None:
+    """给 translate 的 provider session 注入默认 timeout（幂等）。
+
+    translate 库不提供超时参数且 _make_request 直接 session.get(...) 不传
+    timeout；Session.get/post 最终都汇入 Session.request，故在实例层面用
+    partial 绑定即可覆盖所有 provider，不触碰全局 socket 默认值。
+    超时触发后走既有的翻译失败降级路径（占位文案，邮件照常转发）。
+    """
+    session = getattr(getattr(translator, "provider", None), "session", None)
+    if session is None or isinstance(session.request, functools.partial):
+        return
+    session.request = functools.partial(
+        session.request, timeout=TRANSLATE_HTTP_TIMEOUT_SECONDS)
+
+
 class _TranslatorHolder:
     """每轮一个：仅当命中规则 enable_translator 时才构造 Translator。
 
@@ -280,7 +301,9 @@ class _TranslatorHolder:
 
     def get(self):
         if self._translator is None:
-            self._translator = translate.Translator(to_lang="zh")
+            translator = translate.Translator(to_lang="zh")
+            _apply_session_timeout(translator)
+            self._translator = translator
         return self._translator
 
 
