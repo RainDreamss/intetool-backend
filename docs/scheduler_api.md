@@ -104,3 +104,63 @@ GET 无副作用：配置行不存在时返回默认值但**不落库**。
 ### 响应
 
 200，`data` 为更新后的完整配置（结构同第 1 节）。
+
+---
+
+## 3. 调度系统链路总览
+
+覆盖五条链路：进程启动装配、邮件轮询 job、定时扫描 tick job、task_runner 后台执行、
+配置热更新。故障隔离为三层：轮级兜底（调度线程永不死于异常）→ 邮箱级独立
+try/except + 独立事务（单邮箱失败不影响后续邮箱）→ 单邮件级 except（网络类异常
+保留未读下轮重试）。所有外呼点均有超时护栏：IMAP 30s、钉钉 10s、翻译 15s
+（translate 库自身零超时，由 service 注入），单轮耗时因此有界；超过间隔时
+`max_instances=1` 跳过后续触发，邮件不丢（未读标记在邮件服务器上），只延迟。
+
+```mermaid
+flowchart TD
+    subgraph BOOT["① 进程启动 create_app"]
+        A["gunicorn 单 worker"] --> B["create_app 尾部"]
+        B --> C{"门禁<br/>SCHEDULER_ENABLED=false 恒关<br/>APP_PROFILE=test 需显式 true 才开"}
+        C -->|关| C0["无调度器<br/>pytest 恒走此支 conftest 锁死"]
+        C -->|开| D["BackgroundScheduler<br/>coalesce=True misfire=None<br/>max_instances=1 全局默认"]
+        D --> E["register_email_poll_job<br/>读 scheduler_settings 无行=默认开<br/>next_run_time=now 恢复立即重跑"]
+        D --> F["register_scan_tick_job<br/>固定 60s 检查粒度"]
+    end
+
+    subgraph POLL["② 邮件轮询 job 全局间隔 默认60s"]
+        E --> G["run_email_poll_cycle<br/>独立 app context 轮级兜底 except"]
+        G --> H{"scheduler_settings<br/>enabled?"}
+        H -->|否| H0["本轮结束"]
+        H -->|是| I["ORM 读 4 张配置表<br/>mailbox / forward_rules<br/>shield_rules / bots+Fernet解密"]
+        I --> J["for 每个启用邮箱<br/>★邮箱级 try/except + 独立事务"]
+        J --> K["IMAP timeout=30<br/>login→select→search UNSEEN<br/>finally logout"]
+        K --> L["for 每封未读 ★单邮件级 except<br/>fetch→立即标Seen→解码→清洗"]
+        L --> M{"屏蔽规则命中?<br/>正则 用清洗前原文"}
+        M -->|是| N["丢弃该邮件"]
+        M -->|否| O["转发规则按 exec_order<br/>命中→bot缺失跳过→is_break终止"]
+        O --> P["翻译 15s 护栏→字节预算截断<br/>→钉钉加签发送 timeout=10"]
+        J -->|单邮箱成功| Q["last_check_at=now<br/>last_error=NULL commit"]
+        J -->|单邮箱失败| R["last_error=摘要 commit<br/>防刷屏通知 仅错误变化时发<br/>→继续下一邮箱"]
+    end
+
+    subgraph TICK["③ 定时扫描 tick job 固定60s"]
+        F --> S["run_due_schedules 绝不外抛"]
+        S --> T["scan_schedules enabled 行<br/>Python 算到期<br/>last_run_at+interval≤now"]
+        T -->|到期| U["start_scan 与手动 POST /api/scans 同入口<br/>前置校验→建 scans 行 pending→提前 commit"]
+        U --> V["submit_task<br/>kind=alarm_scan dedup=账号"]
+        U -->|ConflictError 在飞| W2["last_status=skipped_in_flight"]
+        U -->|前置缺失等| W3["last_status=error+last_error"]
+        U -->|成功| W1["last_status=triggered"]
+        T --> W["无论结果 last_run_at=now<br/>防 tick 重试风暴"]
+    end
+
+    subgraph WORKER["④ task_runner 后台线程 分钟级"]
+        V --> X["_run_scan 纯本地 SQL 不调云API<br/>cloud_resources active 行<br/>NOT EXISTS 规则关联 + profile 过滤"]
+        X --> Y["写 scan_findings 固化结果<br/>scans.status=success + 统计列"]
+    end
+
+    subgraph HOT["⑤ 配置热更 请求线程"]
+        P1["PUT /api/scheduler/settings"] --> P2["service commit 后<br/>apply_email_poll_settings<br/>reschedule/pause/补注册 即时生效"]
+        P3["POST-PUT /api/scan-schedules"] --> P4["只写库行<br/>下一拍 tick 自然生效"]
+    end
+```
