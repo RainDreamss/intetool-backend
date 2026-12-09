@@ -39,6 +39,9 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setenv("LOG_DIR", str(tmp_path / "log"))
     monkeypatch.setenv("DOWNLOAD_DIR", str(tmp_path / "download"))
     monkeypatch.setenv("ENABLE_DEBUG_LOG", "false")
+    # 无论本机 .env 是否显式开启 SCHEDULER_ENABLED（本地测试机 opt-in 真实轮询用），
+    # pytest 一律关闭调度器（红线：测试进程不拉线程连真实 IMAP/云 API）
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     # 双保险：即使 shell 环境残留 MYSQL_*，也不得影响测试（DB_BACKEND 已锁 sqlite）
     monkeypatch.delenv("MYSQL_PASSWORD", raising=False)
 

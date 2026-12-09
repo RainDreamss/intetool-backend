@@ -10,8 +10,10 @@
 两条纪律（对齐 task_runner）：
 - 唯一收口：所有 job 的注册/改期/暂停经本模块，业务代码不直接触碰 scheduler 对象；
   将来多 worker 形态本模块整体替换为 Celery beat + worker。
-- 门禁：SCHEDULER_ENABLED=false 或 APP_PROFILE=test 不启动（pytest 隔离红线：
-  测试进程不得拉调度线程连真实 IMAP/云 API）。
+- 门禁：SCHEDULER_ENABLED=false 一律不启动；APP_PROFILE=test 默认不启动，但
+  env/.env 显式 SCHEDULER_ENABLED=true 视为 opt-in 覆盖（本地测试机跑真实邮件
+  轮询验证用）。pytest 由 conftest 注入 SCHEDULER_ENABLED=false 锁死，不受
+  本机 .env 影响（隔离红线：测试进程不得拉调度线程连真实 IMAP/云 API）。
 
 停机恢复语义（2026-12-09 拍板：恢复立即重跑）：job_defaults 设 coalesce=True +
 misfire_grace_time=None，停机期错过的触发点不逐个回放、合并为恢复时立即补跑一次；
@@ -46,8 +48,10 @@ def init_scheduler(app) -> bool:
     if not app.config.get("SCHEDULER_ENABLED", True):
         logger.info("scheduler not started: SCHEDULER_ENABLED=false")
         return False
-    if app.config.get("APP_PROFILE") == "test":
-        logger.info("scheduler not started: APP_PROFILE=test")
+    if app.config.get("APP_PROFILE") == "test" and not app.config.get(
+            "SCHEDULER_ENABLED_EXPLICIT", False):
+        logger.info("scheduler not started: APP_PROFILE=test "
+                    "(set SCHEDULER_ENABLED=true explicitly to opt in)")
         return False
     with _lock:
         if _scheduler is not None and _scheduler.running:
@@ -55,7 +59,8 @@ def init_scheduler(app) -> bool:
             return False
         from apscheduler.schedulers.background import BackgroundScheduler
         sched = BackgroundScheduler(
-            timezone="utc",  # 与库内 naive-UTC 时间契约一致，不受本机时区/DST 影响
+            timezone="UTC",  # 与库内 naive-UTC 时间契约一致，不受本机时区/DST 影响；
+            # 必须大写 "UTC"：zoneinfo 无小写 "utc" 键，会抛 ZoneInfoNotFoundError
             job_defaults={
                 "coalesce": True,           # 停机期错过的多次触发合并为一次补跑
                 "max_instances": 1,         # 上一轮未完则本轮触发跳过（不并发、不堆积）

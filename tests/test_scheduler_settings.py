@@ -162,7 +162,53 @@ def test_error_notify_bot_set_validate_and_clear(client, admin_headers, app):
 
 
 def test_scheduler_not_running_in_test_profile(app):
-    """测试门禁：test profile 下调度器必须未启动。"""
+    """测试门禁：test profile 下调度器必须未启动（conftest 注入 SCHEDULER_ENABLED=false）。"""
     from app.utils.scheduler import is_scheduler_running
 
+    assert not is_scheduler_running()
+
+
+class _StubApp:
+    """init_scheduler 最小 app 桩：只提供 config / extensions，不触发 create_app。"""
+
+    def __init__(self, **config):
+        self.config = dict(config)
+        self.extensions = {}
+
+
+def _stub(profile="test", enabled=True, explicit=False):
+    return _StubApp(APP_PROFILE=profile, SCHEDULER_ENABLED=enabled,
+                    SCHEDULER_ENABLED_EXPLICIT=explicit)
+
+
+def test_scheduler_gate_matrix():
+    """门禁矩阵（空调度器无任何 job，不触真实 IMAP/云 API；用后必关）。"""
+    from app.utils.scheduler import (init_scheduler, is_scheduler_running,
+                                     shutdown_scheduler)
+
+    # test profile + 未显式设置 → 不启动
+    assert init_scheduler(_stub(explicit=False)) is False
+    assert not is_scheduler_running()
+
+    # test profile + 显式 SCHEDULER_ENABLED=true → opt-in 启动
+    try:
+        assert init_scheduler(_stub(explicit=True)) is True
+        assert is_scheduler_running()
+        # 幂等：已运行时重复 init 不叠加
+        assert init_scheduler(_stub(explicit=True)) is False
+    finally:
+        shutdown_scheduler()
+    assert not is_scheduler_running()
+
+    # enabled=false → 恒关（显式与否、profile 均不影响）
+    assert init_scheduler(_stub(enabled=False, explicit=True)) is False
+    assert init_scheduler(_stub(profile="standalone", enabled=False)) is False
+    assert not is_scheduler_running()
+
+    # 非 test profile → 默认启动（无需显式设置）
+    try:
+        assert init_scheduler(_stub(profile="standalone")) is True
+        assert is_scheduler_running()
+    finally:
+        shutdown_scheduler()
     assert not is_scheduler_running()

@@ -94,5 +94,9 @@ def build_flask_config(config_name: str = None) -> dict:
         "SYNC_DEFAULT_SLEEP_SECONDS": s.sync_default_sleep_seconds,
         # 调度基建（进程内 APScheduler），声明见 settings.py
         "SCHEDULER_ENABLED": s.scheduler_enabled,
+        # SCHEDULER_ENABLED 是否被显式设置（env/.env，经 model_fields_set 判定）：
+        # test profile 下调度器默认关，显式 true 视为本地测试机的 opt-in 覆盖
+        # （真实邮件轮询测试用；pytest 由 conftest 注入 false 锁死，不受本机 .env 影响）
+        "SCHEDULER_ENABLED_EXPLICIT": "scheduler_enabled" in s.model_fields_set,
         "EMAIL_POLL_DEFAULT_INTERVAL_SECONDS": s.email_poll_default_interval_seconds,
     }
