@@ -80,6 +80,22 @@ def _naive_utcnow():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
+def _error_summary(exc: BaseException) -> str:
+    """异常摘要（last_error 落库与钉钉通知共用文本）。
+
+    imaplib 异常的 args 常为 bytes（如 b'[AUTHENTICATIONFAILED] ...'），直接
+    str() 会得到 b'' repr 并原样泄漏到前端（约定前端不做清洗），逐个 arg
+    decode 后拼接。
+    """
+    if exc.args:
+        parts = [arg.decode("utf-8", errors="replace") if isinstance(arg, bytes)
+                 else str(arg) for arg in exc.args]
+        text = " ".join(parts)
+    else:
+        text = str(exc)
+    return text[:LAST_ERROR_MAX_CHARS]
+
+
 # ---------------------------------------------------------------------------
 # 邮件解码工具（与脚本逐字保持）
 # ---------------------------------------------------------------------------
@@ -520,7 +536,7 @@ class _MailboxProcessor:
                         "### 邮件获取失败，请自行检查邮件\n----\n"
                         f"IMAP_User: {self.mailbox.imap_username}  \n"
                         f"Email_ID: {email_id_decoded}  \n"
-                        f"Error: {e}  \n\n----\n",
+                        f"Error: {_error_summary(e)}  \n\n----\n",
                     )
             return email_data_list
         finally:
@@ -683,7 +699,7 @@ def _process_mailbox(mailbox, forward_rules, shield_rules, bot_map,
     try:
         processor.run()
     except Exception as e:
-        error_text = str(e)[:LAST_ERROR_MAX_CHARS]
+        error_text = _error_summary(e)
         try:
             db.session.rollback()
         except Exception:

@@ -59,6 +59,7 @@ def fake_imap(monkeypatch):
         messages={},
         fetch_error=None,          # 异常实例或 callable
         fail_login_servers=set(),  # 这些 server 的 login 直接抛错（多邮箱隔离测试用）
+        login_error=None,          # 设置后所有 login 抛此异常（bytes repr 测试用）
         search_status="OK",
         store_calls=[],
         logout_count=0,
@@ -75,6 +76,8 @@ def fake_imap(monkeypatch):
             state.instances.append(self)
 
         def login(self, username, password):
+            if state.login_error is not None:
+                raise state.login_error
             if self.server in state.fail_login_servers:
                 raise ConnectionRefusedError("fake connection refused")
             self.login_args = (username, password)
@@ -461,6 +464,23 @@ def test_one_mailbox_failure_does_not_block_others(app, fake_imap, fake_post):
     # 失败邮箱之后的邮箱邮件照常转发
     assert len(fake_post.calls) == 1
     assert "> HitRule:" in _text(fake_post.calls[0])
+
+
+def test_last_error_decodes_imap_bytes(app, fake_imap, fake_post):
+    """imaplib 异常 args 是 bytes：last_error 不得泄漏 b'' repr（前端原样展示）。"""
+    with app.app_context():
+        mailbox = _create_mailbox()
+        _create_settings()
+        mailbox_id = mailbox.id
+
+    fake_imap.login_error = imaplib.IMAP4.error(
+        b"[AUTHENTICATIONFAILED] Login fail. fake reason")
+    _run(app)
+
+    with app.app_context():
+        row = db.session.get(MailboxAccount, mailbox_id)
+        assert row.last_error == "[AUTHENTICATIONFAILED] Login fail. fake reason"
+        assert "b'" not in row.last_error
 
 
 def test_translator_session_gets_timeout():

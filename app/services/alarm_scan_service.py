@@ -632,8 +632,8 @@ class AlarmScanService:
             raise ValidationError(
                 f"ScanProfile with ID {req.profile_id} not found")
         if ScanScheduleDAO.get_by_account(req.account):
-            raise ConflictError(
-                "a scan schedule already exists for this account")
+            # 用户可见 message 中文（新代码约定；存量英文 message 统一化另立批次）
+            raise ConflictError("该账号已存在定时扫描计划（每账号最多一条）")
         schedule = ScanScheduleDAO.create(
             account_en_name=req.account,
             interval_minutes=req.interval_minutes,

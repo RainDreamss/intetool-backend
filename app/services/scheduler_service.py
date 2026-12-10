@@ -51,7 +51,8 @@ class SchedulerSettingsService:
         # 跨模块引用校验（与 email_forwarder 规则校验同风格）：机器人必须存在
         bot_id = update_data.get('error_notify_bot_id')
         if bot_id is not None and NotificationBotDAO.get_bot_by_id(bot_id) is None:
-            raise ValidationError(f"Notification bot with id {bot_id} does not exist")
+            # 用户可见 message 中文（新代码约定；存量英文 message 统一化另立批次）
+            raise ValidationError(f"错误通知机器人不存在（id={bot_id}）")
 
         settings = SchedulerSettingsDAO.get_or_create(
             default_enabled=True, default_interval=_default_interval())
