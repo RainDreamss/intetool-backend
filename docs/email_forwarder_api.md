@@ -5,7 +5,7 @@
 > **认证方式**: 全部接口需携带 `Authorization: Bearer <token>`（JWT，详见 [auth_api.md](./auth_api.md)）
 > 🔒 **安全约定**: `imap_password`、bot `url`（webhook 含 access_token）、bot `secret`（加签密钥）库内均 Fernet 加密存储（2026-12-06 起）；`imap_password` 与 `secret` 任何响应不回显，`url` 行为不变仍回显。
 
-本模块管理邮件转发引擎（平台内置轮询 `app/services/email_poll_service.py`；历史独立脚本 `script/EmailForwarder_V2*.py` 保留至生产切换确认）的四类配置资源，关系如下：
+本模块管理邮件转发引擎（平台内置轮询 `app/services/email_poll_service.py`；历史独立脚本已退役删除，git 历史可溯）的四类配置资源，关系如下：
 
 ```
 mailbox（被监控邮箱）

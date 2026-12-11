@@ -1,5 +1,8 @@
 # app/services/email_poll_service.py
-"""平台内置邮件轮询：EmailForwarder_V2.py 执行逻辑的平台化迁移（批次 B）。
+"""平台内置邮件轮询：历史脚本 EmailForwarder_V2.py 执行逻辑的平台化迁移（批次 B）。
+
+原脚本已于 2026-12-12 退役删除（git 历史可溯）；下文「必改项/保留语义」
+的对照基准即该脚本 v2.2 的行为规格。
 
 入口 ``run_email_poll_cycle()`` 执行单轮完整轮询（读配置 -> 逐邮箱拉取转发 ->
 状态落库）。调用方必须在 Flask app context 内调用（调度注册与测试负责包裹
