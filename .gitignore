@@ -76,6 +76,8 @@ TODO.md
 CLAUDE.md
 # 前公司生产数据备份与本地存档（见 backup/README.md，严禁提交）
 backup/
+# 仓库内一次性脚本/临时工作目录（不入库；现含 email-rule-migration 一次性迁移工具）
+Temp/
 # 纯本地 HTTP 调试文件
 script/test.http
 
