@@ -17,7 +17,8 @@ from sqlalchemy import and_, func, literal, or_, select
 from app import db
 from app.models.alarm_rule import AlarmRule, AlarmRuleResource
 from app.models.alarm_scan import (AlarmNsTypeMap, Scan, ScanFinding,
-                                   ScanProfile, ScanSchedule, _utcnow)
+                                   ScanProfile, ScanSchedule, ScanShield,
+                                   _utcnow)
 from app.models.cloud_resource import CloudResource
 from app.utils.time_util import to_iso_utc
 
@@ -197,6 +198,196 @@ class ScanScheduleDAO:
         }
 
 
+def _shield_join_condition(account_en_name: str):
+    """finding ↔ shield 的联查条件（账号 + 资源 ID；不分 provider）。"""
+    return and_(ScanShield.account_en_name == account_en_name,
+                ScanShield.resource_id == ScanFinding.resource_id)
+
+
+def _disposition_conditions(now: Any) -> Dict[str, Any]:
+    """finding disposition 的 SQL 判定条件（三态互斥且完备）。
+
+    - new：无屏蔽行，或屏蔽已解除/撤销
+    - shielded：active 且未到期（expires_at 为 NULL = 永久）
+    - expired：active 且已到期（读取时派生态，不落库）
+    """
+    no_shield = ScanShield.id.is_(None)
+    inactive_shield = ScanShield.status.in_(('released', 'revoked'))
+    active = ScanShield.status == 'active'
+    not_expired = or_(ScanShield.expires_at.is_(None),
+                      ScanShield.expires_at > now)
+    expired = and_(ScanShield.expires_at.is_not(None),
+                   ScanShield.expires_at <= now)
+    return {
+        "new": or_(no_shield, inactive_shield),
+        "shielded": and_(active, not_expired),
+        "expired": and_(active, expired),
+    }
+
+
+class ScanShieldDAO:
+    """资源屏蔽 CRUD（只 add/flush，不 commit）。
+
+    分页筛选支持派生 expired 语义（不落库）：
+    - active：status=active 且未到期
+    - expired：status=active 且 expires_at 非空且 <= now
+    - released / revoked：status 精确匹配
+    - all：不按 status 过滤
+    """
+    _UPDATABLE_FIELDS = ('resource_name', 'reason', 'expires_at', 'status',
+                         'created_by')
+
+    @staticmethod
+    def get_by_id(shield_id: int) -> Optional[ScanShield]:
+        return db.session.get(ScanShield, shield_id)
+
+    @staticmethod
+    def get_by_key(account_en_name: str,
+                   resource_id: str) -> Optional[ScanShield]:
+        return ScanShield.query.filter_by(
+            account_en_name=account_en_name, resource_id=resource_id).first()
+
+    @staticmethod
+    def create(account_en_name: str, resource_id: str, reason: str, *,
+               resource_name: Optional[str] = None,
+               expires_at: Optional[Any] = None,
+               created_by: Optional[int] = None,
+               status: str = 'active') -> ScanShield:
+        shield = ScanShield(
+            account_en_name=account_en_name,
+            resource_id=resource_id,
+            resource_name=resource_name,
+            reason=reason,
+            expires_at=expires_at,
+            status=status,
+            created_by=created_by)
+        db.session.add(shield)
+        db.session.flush()
+        return shield
+
+    @staticmethod
+    def update(shield: ScanShield, data: Dict[str, Any]) -> ScanShield:
+        """按白名单更新（data 只含显式提供的键；expires_at=None 表示永久）。"""
+        for key in ScanShieldDAO._UPDATABLE_FIELDS:
+            if key in data:
+                setattr(shield, key, data[key])
+        shield.updated_at = _utcnow()
+        db.session.add(shield)
+        return shield
+
+    @staticmethod
+    def list_shields(account_en_name: Optional[str] = None,
+                     status: str = 'all',
+                     page: int = 1, per_page: int = 20
+                     ) -> Tuple[List[ScanShield], int]:
+        now = _utcnow()
+        query = ScanShield.query
+        if account_en_name:
+            query = query.filter_by(account_en_name=account_en_name)
+        if status == 'active':
+            query = query.filter(
+                ScanShield.status == 'active',
+                or_(ScanShield.expires_at.is_(None),
+                    ScanShield.expires_at > now))
+        elif status == 'expired':
+            query = query.filter(
+                ScanShield.status == 'active',
+                ScanShield.expires_at.is_not(None),
+                ScanShield.expires_at <= now)
+        elif status in ('released', 'revoked'):
+            query = query.filter(ScanShield.status == status)
+        query = query.order_by(ScanShield.id.desc())
+        total = query.count()
+        items = query.paginate(page=page, per_page=per_page,
+                               error_out=False).items
+        return items, total
+
+    @staticmethod
+    def get_by_resource_ids(account_en_name: str,
+                            resource_ids: List[str]) -> Dict[str, ScanShield]:
+        if not resource_ids:
+            return {}
+        stmt = select(ScanShield).where(
+            ScanShield.account_en_name == account_en_name,
+            ScanShield.resource_id.in_(resource_ids))
+        return {s.resource_id: s for s in db.session.execute(stmt).scalars()}
+
+    @staticmethod
+    def count_dispositions(scan_id: int,
+                           account_en_name: str) -> Dict[str, int]:
+        """按 finding 派生态计数（扫描详情三桶）。"""
+        now = _utcnow()
+        base = (
+            select(func.count())
+            .select_from(ScanFinding)
+            .outerjoin(ScanShield, _shield_join_condition(account_en_name))
+            .where(ScanFinding.scan_id == scan_id)
+        )
+        result: Dict[str, int] = {}
+        for name, cond in _disposition_conditions(now).items():
+            result[name] = (db.session.execute(
+                base.where(cond)).scalar() or 0)
+        return result
+
+    @staticmethod
+    def list_orphan_shields(account_en_name: str) -> List[ScanShield]:
+        """active 屏蔽中，资源已不在该账号当前（active）资产清单的行。
+
+        NOT EXISTS 相关子查询（SQLite/MySQL 双方言一致）；gone 行视为已释放。
+        """
+        resource_exists = (
+            select(literal(1))
+            .where(CloudResource.account_en_name == ScanShield.account_en_name,
+                   CloudResource.resource_id == ScanShield.resource_id,
+                   CloudResource.status == 'active')
+            .exists()
+        )
+        stmt = (
+            select(ScanShield)
+            .where(ScanShield.account_en_name == account_en_name,
+                   ScanShield.status == 'active',
+                   ~resource_exists)
+            .order_by(ScanShield.id)
+        )
+        return list(db.session.execute(stmt).scalars())
+
+    @staticmethod
+    def get_active_resource(account_en_name: str,
+                            resource_id: str) -> Optional[CloudResource]:
+        """当前在库的 active 资源行（创建屏蔽的存在性校验 + 名称快照兜底）。"""
+        stmt = select(CloudResource).where(
+            CloudResource.account_en_name == account_en_name,
+            CloudResource.resource_id == resource_id,
+            CloudResource.status == 'active')
+        return db.session.execute(stmt).scalars().first()
+
+    @staticmethod
+    def effective_status(shield: ScanShield, now: Optional[Any] = None) -> str:
+        """库内 status + expires_at 派生对外的 effective_status。"""
+        if shield.status == 'active':
+            if shield.expires_at is not None and shield.expires_at <= (now or _utcnow()):
+                return 'expired'
+            return 'active'
+        return shield.status
+
+    @staticmethod
+    def serialize(shield: ScanShield,
+                  now: Optional[Any] = None) -> Dict[str, Any]:
+        return {
+            "id": shield.id,
+            "account_en_name": shield.account_en_name,
+            "resource_id": shield.resource_id,
+            "resource_name": shield.resource_name,
+            "reason": shield.reason,
+            "expires_at": to_iso_utc(shield.expires_at),
+            "status": shield.status,
+            "effective_status": ScanShieldDAO.effective_status(shield, now),
+            "created_by": shield.created_by,
+            "created_at": to_iso_utc(shield.created_at),
+            "updated_at": to_iso_utc(shield.updated_at),
+        }
+
+
 class ScanDAO:
     @staticmethod
     def create(account_en_name: str, provider: str, resource_sync_id: int,
@@ -292,8 +483,15 @@ class ScanFindingDAO:
                       resource_type: Optional[str] = None,
                       region: Optional[str] = None,
                       keyword: Optional[str] = None,
+                      account_en_name: Optional[str] = None,
+                      dispositions: Optional[List[str]] = None,
                       page: int = 1,
                       per_page: int = 20) -> Tuple[List[ScanFinding], int]:
+        """扫描结果分页。
+
+        account_en_name + dispositions 同时提供时联查 shields 并按派生态过滤
+        （new / shielded / expired）；不提供则保持原有行为（全部 finding）。
+        """
         query = ScanFinding.query.filter_by(scan_id=scan_id)
         if finding_type:
             query = query.filter_by(finding_type=finding_type)
@@ -306,13 +504,34 @@ class ScanFindingDAO:
             query = query.filter(
                 db.or_(ScanFinding.resource_id.like(like, escape='\\'),
                        ScanFinding.resource_name.like(like, escape='\\')))
+        if account_en_name and dispositions:
+            conds = _disposition_conditions(_utcnow())
+            query = query.outerjoin(
+                ScanShield, _shield_join_condition(account_en_name))
+            query = query.filter(or_(*[conds[d] for d in dispositions]))
         total = query.count()
         items = query.order_by(ScanFinding.id).paginate(
             page=page, per_page=per_page, error_out=False).items
         return items, total
 
     @staticmethod
-    def serialize(f: ScanFinding) -> Dict[str, Any]:
+    def serialize(f: ScanFinding,
+                  shield: Optional[ScanShield] = None,
+                  now: Optional[Any] = None) -> Dict[str, Any]:
+        """finding 出参；shield 为该账号+资源当前屏蔽行（无则 None）。
+
+        disposition 三态：无屏蔽/已解除 = new；active 未到期 = shielded；
+        active 已到期 = expired（读取时派生态）。
+        """
+        if shield is None or shield.status in ('revoked', 'released'):
+            disposition = 'new'
+        elif shield.status == 'active':
+            now = now or _utcnow()
+            disposition = ('expired'
+                           if shield.expires_at is not None
+                           and shield.expires_at <= now else 'shielded')
+        else:
+            disposition = 'new'
         return {
             "id": f.id,
             "scan_id": f.scan_id,
@@ -322,6 +541,7 @@ class ScanFindingDAO:
             "region": f.region,
             "finding_type": f.finding_type,
             "suspect_reason": json.loads(f.suspect_reason) if f.suspect_reason else None,
+            "disposition": disposition,
         }
 
 

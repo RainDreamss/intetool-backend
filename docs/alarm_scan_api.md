@@ -6,9 +6,10 @@
 > 按 profile 过滤后在库内做覆盖判定，产出 `UNCOVERED`（未配规则）与
 > `SUSPECTED_COVERED`（仅被标签/分组规则覆盖，疑似已覆盖）两类 finding。
 >
-> 四组端点：`/api/scans`（扫描任务与结果）、`/api/scan-profiles`（过滤配置）、
+> 五组端点：`/api/scans`（扫描任务与结果）、`/api/scan-profiles`（过滤配置）、
 > `/api/alarm-ns-type-map`（Namespace↔资源类型映射元数据）、
-> `/api/scan-schedules`（每账号一条的定时扫描计划）。
+> `/api/scan-schedules`（每账号一条的定时扫描计划）、
+> `/api/scan-shields`（真豁免监控的资源屏蔽，见 §9）。
 
 ---
 
@@ -16,7 +17,7 @@
 
 | 项 | 说明 |
 |----|------|
-| **认证** | 🔑 全部接口需 Token；发起/取消扫描、定时计划写操作需 `admin`/`oper`；profile 与映射表写操作仅 `admin` |
+| **认证** | 🔑 全部接口需 Token；发起/取消扫描、定时计划与屏蔽写操作需 `admin`/`oper`；profile 与映射表写操作仅 `admin` |
 | **账号引用** | 云账号英文名 `account` |
 | **时间字段** | 带 `+00:00` 偏移的 ISO 8601 或 `null`（UTC） |
 | **任务模型** | 扫描为后台任务（通常秒级完成，万级资产也不阻塞请求），202 + 轮询，同资产模块 |
@@ -129,6 +130,16 @@
 
 `warning` 非空时（如 PARSE_ERROR 行提示）前端应以警示条展示。
 
+**additive**：详情响应另含 `disposition_summary`（finding 派生态三桶，
+随当前屏蔽状态与时间实时计算，不写入 `stats_json`）：
+
+```json
+{ "disposition_summary": { "new": 7, "shielded": 2, "expired": 1 } }
+```
+
+三桶口径与 §3 的 `disposition` 一致：`new` 未被屏蔽或屏蔽已解除；
+`shielded` 屏蔽生效中；`expired` 屏蔽已到期（复核提示）。
+
 ---
 
 ## 3. 扫描结果明细
@@ -142,6 +153,7 @@
 | `finding_type` | string | `UNCOVERED` / `SUSPECTED_COVERED`，缺省全部 |
 | `resource_type` / `region` | string | 精确过滤（分组视图数据源即 stats.*_by_type） |
 | `keyword` | string | resource_id / resource_name 模糊 |
+| `disposition` | string | **additive**：逗号分隔多值 `new` / `shielded` / `expired`，缺省 `new,expired`（默认隐藏已屏蔽；需要看屏蔽明细时显式传 `shielded` 或三值全传） |
 | `page` / `per_page` | int | 分页 |
 
 finding 行字段：
@@ -158,11 +170,20 @@ finding 行字段：
   "suspect_reason": [
     { "alarm_id": "alertRuleFake0001", "scope": "TAG",
       "tag_key": "env", "tag_value": "prod", "instance_group_id": null }
-  ]
+  ],
+  "disposition": "new"
 }
 ```
 
 `suspect_reason` 仅 SUSPECTED_COVERED 有值（命中的 TAG/GROUP 规则列表）。
+
+**additive**：`disposition` 是读取时派生态，不落 finding 行：
+
+| 值 | 含义 |
+|----|------|
+| `new` | 无屏蔽记录，或屏蔽已解除（revoked / released） |
+| `shielded` | 屏蔽生效中（active 且未到期，或永久） |
+| `expired` | 屏蔽已到期（active 且 `expires_at <= now`），重新浮出作为复核提示 |
 
 ---
 
@@ -176,6 +197,7 @@ finding 行字段：
 | 参数 | 类型 | 说明 |
 |------|------|------|
 | `finding_type` | string | 可选，`UNCOVERED` / `SUSPECTED_COVERED`，缺省导出全部 |
+| `disposition` | string | **additive**：逗号分隔多值 `new` / `shielded` / `expired`，缺省 `new,expired`（与 findings 列表一致，默认不导出已屏蔽资源） |
 
 - 文件名：`{账号}_{日期}_未配告警资源.xlsx`（沿老脚本约定，日期为扫描创建日）。
 - 工作表 1「未配告警资源」：判定 / 资源ID / 资源名称 / 资源类型 / 地域 / 疑似覆盖原因
@@ -262,9 +284,9 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 
 | HTTP 状态 | `code` | 触发场景 |
 |-----------|--------|----------|
-| 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids |
+| 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids；屏蔽的 `expires_at` 非未来时间、空更新、资源不存在/已释放、修改已解除的屏蔽 |
 | 401 / 403 | `Missing_Token` / `Insufficient_Permissions` | 未登录 / 角色不足 |
-| 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射 / 定时计划不存在 |
+| 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射 / 定时计划 / 屏蔽记录不存在 |
 | 409 | `Conflict` | 同账号已有扫描在跑；profile/映射重名；同账号重复创建定时计划；取消已结束任务 |
 
 ---
@@ -339,3 +361,109 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 - 定时触发与手动扫描**天然互斥**：运行中触发返回 `skipped_in_flight`，不报错、
   不重复建任务。
 - 单条计划失败不影响其余计划；`run_due_schedules()` 整体不向外抛异常。
+
+---
+
+## 9. 扫描屏蔽（处置闭环）
+
+扫描常态每天 1-2 次，"每天提醒未监控资源"是产品目标；屏蔽只服务**真豁免监控**
+的资源（如按策略无需告警的机器），不是"稍后再说"的消音器。屏蔽键为
+`(account_en_name, resource_id)`：账号英文名全局唯一、一账号一厂商，天然支持
+多云/多账号；`resource_name` 只是入库快照，仅展示用，不参与匹配。
+
+- `GET /api/scan-shields` —— 列表（全角色；`account_en_name` / `status` 筛选 + 分页，统一 `items`+`pagination` 外壳）
+- `POST /api/scan-shields` —— 创建/复活（`admin`/`oper`，201）
+- `PUT /api/scan-shields/<id>` —— 更新（`admin`/`oper`）
+- `DELETE /api/scan-shields/<id>` —— 手动解除（`admin`/`oper`，软删保留行）
+
+### 请求（POST）
+
+```json
+{
+  "account_en_name": "aliyun-demo",
+  "resource_id": "i-bp1fake0001",
+  "resource_name": "web-server-example",
+  "reason": "该机器由专用巡检告警覆盖，无需云监控规则",
+  "expires_at": "2099-12-31T00:00:00+00:00"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `account_en_name` | string | ✅ | 云账号 en_name，必须存在 |
+| `resource_id` | string | ✅ | 资源 ID，必须是该账号当前（active）资产，否则 400「资源不存在或已释放」 |
+| `resource_name` | string | ❌ | 展示快照；缺省取当前资产名称 |
+| `reason` | string | ✅ | 豁免理由，非空 |
+| `expires_at` | string \| null | ❌ | `null` = 永久屏蔽；非空必须晚于当前时间（UTC ISO 8601） |
+
+**POST = upsert**：同 `(account_en_name, resource_id)` 已有行时，无论原 status 是
+`active` / `released` / `revoked`，都复用该行并复活：覆盖 `reason`、`expires_at`、
+`resource_name`，`status` 置 `active`，`created_by` 更新为当前操作人，返回 201
+与原 `id`。
+
+### 更新（PUT）
+
+只更新显式提供的字段；至少提供一个有效字段，否则 400「至少提供一个要修改的字段」。
+
+```jsonc
+{ "reason": "更新后的豁免理由" }                       // 部分更新
+{ "expires_at": "2100-01-01T00:00:00+00:00" }         // 续期
+{ "expires_at": null }                                 // 显式 null = 转为永久屏蔽
+{ "resource_name": null }                              // 显式 null = 清空名称快照
+```
+
+`reason` 为 NOT NULL 列，显式 `null` 视为未提供。仅 `active` 行可修改；
+`released` / `revoked` 行返回 400，提示重新创建屏蔽（POST 复活）。
+
+### 删除（DELETE）
+
+软删：`status` 置 `revoked`，行保留在表中用于审计与 UPSERT 复活；重复 DELETE
+幂等成功（返回 200）。删除后的资源重新归入 findings 的 `new` 态。
+
+### 响应字段
+
+```json
+{
+  "id": 12,
+  "account_en_name": "aliyun-demo",
+  "resource_id": "i-bp1fake0001",
+  "resource_name": "web-server-example",
+  "reason": "该机器由专用巡检告警覆盖，无需云监控规则",
+  "expires_at": "2099-12-31T00:00:00+00:00",
+  "status": "active",
+  "effective_status": "active",
+  "created_by": 1,
+  "created_at": "2026-12-12T08:00:00+00:00",
+  "updated_at": "2026-12-12T08:00:00+00:00"
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `status` | 库内状态：`active` / `released` / `revoked` |
+| `effective_status` | 读取时派生态：`active` / `expired` / `released` / `revoked`；「已到期」不落库 |
+| `expires_at` | `null` = 永久；UTC ISO 8601 |
+| `created_at` / `updated_at` | UTC ISO 8601 |
+
+### 失效三通道
+
+1. **资源释放自动失效**：每次扫描 worker 在判定前，把该账号 `active` 屏蔽中资源
+   已不在当前资产清单（含 `gone`）的行置 `released`。系统动作，只记 `logger.info`，
+   不写用户审计。
+2. **到期重新浮出**：`status=active` 且 `expires_at <= now` 派生为 `expired`，
+   findings 默认筛选（`new,expired`）会重新展示该资源，作为到期复核提示；
+   用户 PUT 续期即可恢复 `shielded`。
+3. **手动解除**：DELETE 置 `revoked`，立即回到 `new`。
+
+### 列表筛选
+
+- `account_en_name`：精确过滤。
+- `status`：`active`（未到期）/ `expired`（已到期派生）/ `released` / `revoked` / `all`（默认）。
+
+### 与 findings / 报表的关系
+
+- findings 列表每行带 `disposition`（新增字段），默认筛选 `new,expired`，
+  即**默认隐藏 shielded**；显式传 `disposition=new,shielded,expired` 可查看全部。
+- 扫描详情 `disposition_summary` 给三桶计数；Excel 导出同样默认 `new,expired`。
+- 屏蔽作用于读取侧：历史扫描的 finding 会按**当前**屏蔽状态与时间重新派生
+  disposition，不改写 finding 行，也不影响扫描 `stats` 的原始计数口径。

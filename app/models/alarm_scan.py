@@ -1,7 +1,7 @@
 # app/models/alarm_scan.py
 """告警扫描模型（2026-12 告警扫描平台化 Phase 3）。
 
-五张表：
+六张表：
 - scan_profiles：老脚本硬编码业务过滤规则的 profile 化（per 云+账号 JSON 配置，
   种子数据经 API 录入不入仓库——内含真实资源 ID，脱敏红线）
 - scans：扫描任务行（状态机列约定见 app/utils/task_runner.py）+ 结果统计
@@ -10,6 +10,8 @@
 - alarm_ns_type_maps：告警 Namespace ↔ 资源类型映射元数据（ALL/TAG/GROUP
   覆盖判定的依据；种子 JSON 随代码入仓库——公开元数据，启动时幂等灌入）
 - scan_schedules：每账号一条的定时扫描计划（调度器 tick 到点触发，不建任务行）
+- scan_shields：真豁免监控的资源屏蔽（处置闭环：报表派生 disposition，
+  资源释放自动失效，到期重新浮出复核）
 """
 from datetime import datetime, timezone
 
@@ -171,6 +173,45 @@ class ScanSchedule(db.Model):
 
     def __repr__(self):
         return f"<ScanSchedule(id={self.id}, account='{self.account_en_name}', interval={self.interval_minutes}m, enabled={self.enabled})>"
+
+
+class ScanShield(db.Model):
+    """扫描屏蔽（真豁免监控的资源，处置闭环）。
+
+    键为 (account_en_name, resource_id)：account_en_name 全局唯一、一账号一厂商，
+    因此同一张表天然支持多云/多账号，不需要额外 provider 列。
+
+    status 是**库内**状态，取值 active / released / revoked：
+    - active：屏蔽生效中（可能已到期，见下）
+    - released：资源已从当前资产清单消失，扫描开始时自动失效（系统动作）
+    - revoked：用户手动解除
+
+    「已到期」不落库，是读取时派生态：status='active' 且 expires_at 非空且
+    <= now。到期行仍保持 active，报表侧派生为 expired 重新浮出作为复核提示；
+    用户续期（PUT expires_at）即可恢复 shielded。expires_at 为 NULL 表示永久。
+    """
+    __tablename__ = 'scan_shields'
+    __bind_key__ = 'InteTool'
+    __table_args__ = (
+        UniqueConstraint('account_en_name', 'resource_id',
+                         name='uq_scan_shield_account_resource'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_en_name = Column(String(100), nullable=False)
+    resource_id = Column(String(255), nullable=False)
+    # 入库时快照，仅展示用，不参与匹配（匹配键只有 account_en_name + resource_id）
+    resource_name = Column(String(512))
+    reason = Column(Text, nullable=False)
+    expires_at = Column(DateTime6)                  # NULL = 永久屏蔽
+    status = Column(String(16), nullable=False, default='active')
+    created_by = Column(Integer)
+    created_at = Column(DateTime6, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime6, nullable=False, default=_utcnow, onupdate=_utcnow)
+
+    def __repr__(self):
+        return (f"<ScanShield(id={self.id}, account='{self.account_en_name}', "
+                f"rid='{self.resource_id}', status='{self.status}')>")
 
 
 # 崩溃恢复注册

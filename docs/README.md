@@ -19,7 +19,7 @@
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
 | [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
 | [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（当前支持阿里云）🆕 |
-| [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map`、`/api/scan-schedules` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射、定时扫描计划 🆕 |
+| [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map`、`/api/scan-schedules`、`/api/scan-shields` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射、定时扫描计划、资源屏蔽处置闭环 🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |
 | [email_forwarder_api.md](./email_forwarder_api.md) | `email_forwarder.py` | `/api` | 邮箱、转发/屏蔽规则、通知机器人（2026-11-18 已按代码全文重写实测核对） |
@@ -113,9 +113,9 @@
 |--------|-----|------|------|
 | POST | `/api/scans` | 🔑（admin/oper） | 发起扫描（后台任务，202；前置：账号已有可用资产+规则同步） |
 | GET | `/api/scans` | 🔑（全角色） | 扫描历史列表 |
-| GET | `/api/scans/<scan_id>` | 🔑（全角色） | 扫描详情（轮询端点，含 stats 统计） |
+| GET | `/api/scans/<scan_id>` | 🔑（全角色） | 扫描详情（轮询端点，含 stats 统计与 disposition_summary 三桶） |
 | POST | `/api/scans/<scan_id>/cancel` | 🔑（admin/oper） | 协作式取消 |
-| GET | `/api/scans/<scan_id>/findings` | 🔑（全角色） | 结果明细分页（finding_type/type/region/keyword 筛选） |
+| GET | `/api/scans/<scan_id>/findings` | 🔑（全角色） | 结果明细分页（finding_type/type/region/keyword/disposition 筛选；默认隐藏已屏蔽） |
 | GET | `/api/scans/<scan_id>/export` | 🔑（全角色） | 导出结果 Excel（文件流，两个工作表：明细+统计） |
 | GET | `/api/scan-profiles` | 🔑（全角色） | profile 列表 |
 | POST | `/api/scan-profiles` | 🔑（admin） | 创建 profile |
@@ -125,6 +125,10 @@
 | POST | `/api/alarm-ns-type-map` | 🔑（admin） | 新增映射 |
 | PUT | `/api/alarm-ns-type-map/<id>` | 🔑（admin） | 修改映射 |
 | DELETE | `/api/alarm-ns-type-map/<id>` | 🔑（admin） | 删除映射 |
+| GET | `/api/scan-shields` | 🔑（全角色） | 资源屏蔽列表（账号/status 筛选；status 支持派生 expired） |
+| POST | `/api/scan-shields` | 🔑（admin/oper） | 创建屏蔽（upsert 复活语义，201） |
+| PUT | `/api/scan-shields/<id>` | 🔑（admin/oper） | 更新屏蔽（expires_at 显式 null = 永久） |
+| DELETE | `/api/scan-shields/<id>` | 🔑（admin/oper） | 手动解除（软删置 revoked，幂等） |
 
 ### oper-groups（运维组）
 | Method | URL | 鉴权 | 说明 |

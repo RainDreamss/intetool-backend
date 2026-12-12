@@ -1,10 +1,35 @@
 # app/schemas/alarm_scan_schema.py
-"""告警扫描模块（/api/scans、/api/scan-profiles、/api/alarm-ns-type-map）契约。"""
+"""告警扫描模块（/api/scans、/api/scan-profiles、/api/alarm-ns-type-map、
+/api/scan-schedules、/api/scan-shields）契约。"""
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.common_schema import OptionalUTCDatetime, PaginationQuery
+
+Disposition = Literal['new', 'shielded', 'expired']
+
+
+def _split_disposition_filter(value):
+    """查询参数 disposition：逗号分隔多值 → list（缺省 new,expired）。"""
+    if value is None or value == '':
+        return ['new', 'expired']
+    if isinstance(value, str):
+        return [p.strip() for p in value.split(',') if p.strip()]
+    return value
+
+
+def _validate_future_expires_at(value):
+    """非空 expires_at 必须晚于当前时间；naive 输入按 UTC 解释。"""
+    if value is None:
+        return value
+    now = datetime.now(timezone.utc)
+    candidate = (value if value.tzinfo is not None
+                 else value.replace(tzinfo=timezone.utc))
+    if candidate <= now:
+        raise ValueError('expires_at 必须晚于当前时间')
+    return value
 
 _VALID_PROVIDERS = {"huaweicloud", "aliyun", "tencentcloud", "volcengine"}
 
@@ -135,6 +160,65 @@ class ScanScheduleResponse(BaseModel):
     updated_at: OptionalUTCDatetime = None
 
 
+class ScanShieldCreateRequest(BaseModel):
+    """创建屏蔽（POST 为 upsert：同账号+资源已有行时复活并覆盖字段）。"""
+    account_en_name: str = Field(..., min_length=1, max_length=100)
+    resource_id: str = Field(..., min_length=1, max_length=255)
+    resource_name: Optional[str] = Field(default=None, max_length=512)
+    reason: str = Field(..., min_length=1)
+    expires_at: OptionalUTCDatetime = Field(
+        default=None, description="NULL = 永久屏蔽；非空必须晚于当前时间")
+
+    @field_validator('expires_at')
+    @classmethod
+    def _check_expires_at(cls, v):
+        return _validate_future_expires_at(v)
+
+
+class ScanShieldUpdateRequest(BaseModel):
+    """更新屏蔽：只更新显式提供的字段。
+
+    expires_at 显式 null = 转为永久屏蔽；resource_name 显式 null = 清空快照。
+    """
+    reason: Optional[str] = Field(default=None, min_length=1)
+    expires_at: OptionalUTCDatetime = None
+    resource_name: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator('expires_at')
+    @classmethod
+    def _check_expires_at(cls, v):
+        return _validate_future_expires_at(v)
+
+    @model_validator(mode='after')
+    def _require_effective_field(self):
+        # reason 为 NOT NULL 列，显式 null 视为未提供；expires_at / resource_name
+        # 的显式 null 是有效操作（转永久 / 清空快照）
+        if (self.reason is None
+                and 'expires_at' not in self.model_fields_set
+                and 'resource_name' not in self.model_fields_set):
+            raise ValueError('至少提供一个要修改的字段')
+        return self
+
+
+class ScanShieldListQuery(PaginationQuery):
+    account_en_name: Optional[str] = Field(default=None, max_length=100)
+    status: Literal['active', 'expired', 'released', 'revoked', 'all'] = 'all'
+
+
+class ScanShieldResponse(BaseModel):
+    id: int
+    account_en_name: str
+    resource_id: str
+    resource_name: Optional[str] = None
+    reason: str
+    expires_at: OptionalUTCDatetime = None
+    status: str
+    effective_status: str
+    created_by: Optional[int] = None
+    created_at: OptionalUTCDatetime = None
+    updated_at: OptionalUTCDatetime = None
+
+
 class ScanListQuery(PaginationQuery):
     account: Optional[str] = Field(default=None, max_length=100)
 
@@ -144,6 +228,14 @@ class FindingListQuery(PaginationQuery):
     resource_type: Optional[str] = Field(default=None, max_length=128)
     region: Optional[str] = Field(default=None, max_length=64)
     keyword: Optional[str] = Field(default=None, max_length=200)
+    disposition: List[Disposition] = Field(
+        default_factory=lambda: ['new', 'expired'],
+        description="逗号分隔多值 new/shielded/expired；缺省 new,expired（隐藏已屏蔽）")
+
+    @field_validator('disposition', mode='before')
+    @classmethod
+    def _split_disposition(cls, v):
+        return _split_disposition_filter(v)
 
 
 class ScanResponse(BaseModel):
@@ -161,6 +253,8 @@ class ScanResponse(BaseModel):
     warning: Optional[str] = None
     cancel_requested: bool = False
     stats: Optional[Dict[str, Any]] = None
+    # 详情接口追加（additive）：finding 派生态三桶计数，随当前屏蔽与时间实时计算
+    disposition_summary: Optional[Dict[str, int]] = None
     created_by: Optional[int] = None
     created_at: OptionalUTCDatetime = None
     started_at: OptionalUTCDatetime = None
@@ -171,6 +265,14 @@ class ScanExportQuery(BaseModel):
     """GET /api/scans/<id>/export 查询参数。"""
     finding_type: Optional[Literal['UNCOVERED', 'SUSPECTED_COVERED']] = Field(
         default=None, description="缺省导出全部 finding")
+    disposition: List[Disposition] = Field(
+        default_factory=lambda: ['new', 'expired'],
+        description="逗号分隔多值 new/shielded/expired；缺省 new,expired（隐藏已屏蔽）")
+
+    @field_validator('disposition', mode='before')
+    @classmethod
+    def _split_disposition(cls, v):
+        return _split_disposition_filter(v)
 
 
 class ScanFindingResponse(BaseModel):
@@ -182,6 +284,8 @@ class ScanFindingResponse(BaseModel):
     region: Optional[str] = None
     finding_type: str
     suspect_reason: Optional[List[Dict[str, Any]]] = None
+    # 读取时派生态（additive）：new / shielded / expired
+    disposition: str = 'new'
 
 
 class NsTypeMapCreateRequest(BaseModel):

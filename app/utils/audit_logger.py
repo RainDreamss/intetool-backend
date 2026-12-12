@@ -22,6 +22,7 @@ TARGET_TYPES = (
     'forward_rule',
     'shield_rule',
     'remote_host',
+    'scan_shield',
 )
 
 

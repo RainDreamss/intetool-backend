@@ -27,7 +27,7 @@ from app import db
 from app.dao.alarm_rule_dao import AlarmRuleResourceDAO, AlarmRuleSyncDAO
 from app.dao.alarm_scan_dao import (NsTypeMapDAO, ScanCandidateDAO, ScanDAO,
                                     ScanFindingDAO, ScanProfileDAO,
-                                    ScanScheduleDAO)
+                                    ScanScheduleDAO, ScanShieldDAO)
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.dao.cloud_resource_dao import ResourceSyncDAO
 from app.exceptions import ConflictError, ResourceNotFoundError, ValidationError
@@ -42,9 +42,13 @@ from app.schemas.alarm_scan_schema import (NsTypeMapCreateRequest,
                                            ScanResponse, ScanScheduleCreateRequest,
                                            ScanScheduleResponse,
                                            ScanScheduleUpdateRequest,
-                                           ScanScope)
+                                           ScanScope,
+                                           ScanShieldCreateRequest,
+                                           ScanShieldResponse,
+                                           ScanShieldUpdateRequest)
 from app.utils.audit_logger import log_user_action
 from app.utils.task_runner import TaskAlreadyRunning, submit_task
+from app.utils.time_util import to_iso_utc, to_naive_utc
 
 logger = logging.getLogger("app.alarm_scan")
 
@@ -267,6 +271,13 @@ class AlarmScanService:
                 cls._finish(scan, 'failed', error='cancelled by user')
                 return
 
+            # 处置闭环：资源已释放 → 屏蔽自动失效（系统动作，不写用户审计）。
+            # 不单独 commit，事务跟随扫描任务既有纪律（下一次进度 commit 落库）。
+            released = cls.release_orphan_shields(scan.account_en_name)
+            if released:
+                logger.info("scan #%s released %s orphan shield(s) for account %s",
+                            scan.id, released, scan.account_en_name)
+
             candidates, total_filtered = ScanCandidateDAO.select_candidates(
                 scan.account_en_name, config,
                 json.loads(scan.scope_json) if scan.scope_json else {},
@@ -451,6 +462,11 @@ class AlarmScanService:
             db.session.rollback()
             logger.exception("failed to mark crashed scan #%s", scan_id)
 
+    @classmethod
+    def release_orphan_shields(cls, account_en_name: str) -> int:
+        """扫描 worker 入口：释放资源已消失的屏蔽（委托 ScanShieldService）。"""
+        return ScanShieldService.release_orphan_shields(account_en_name)
+
     # ------------------------------------------------------------------
     # 查询与取消（请求线程）
     # ------------------------------------------------------------------
@@ -466,7 +482,11 @@ class AlarmScanService:
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
             raise ResourceNotFoundError("Scan", scan_id)
-        return ScanResponse(**ScanDAO.serialize(scan))
+        data = ScanDAO.serialize(scan)
+        # additive：三桶计数随当前屏蔽状态与时间实时计算（不写回 stats_json）
+        data["disposition_summary"] = ScanShieldDAO.count_dispositions(
+            scan.id, scan.account_en_name)
+        return ScanResponse(**data)
 
     @classmethod
     def cancel_scan(cls, scan_id: int, operator_id: Optional[int]) -> ScanResponse:
@@ -484,22 +504,31 @@ class AlarmScanService:
     @classmethod
     def list_findings(cls, scan_id: int, *, finding_type: Optional[str],
                       resource_type: Optional[str], region: Optional[str],
-                      keyword: Optional[str], page: int,
-                      per_page: int) -> Tuple[List[ScanFindingResponse], int]:
+                      keyword: Optional[str], dispositions: List[str],
+                      page: int, per_page: int
+                      ) -> Tuple[List[ScanFindingResponse], int]:
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
             raise ResourceNotFoundError("Scan", scan_id)
         findings, total = ScanFindingDAO.list_findings(
             scan_id, finding_type=finding_type, resource_type=resource_type,
-            region=region, keyword=keyword, page=page, per_page=per_page)
-        return [ScanFindingResponse(**ScanFindingDAO.serialize(f)) for f in findings], total
+            region=region, keyword=keyword,
+            account_en_name=scan.account_en_name, dispositions=dispositions,
+            page=page, per_page=per_page)
+        shields = ScanShieldDAO.get_by_resource_ids(
+            scan.account_en_name, [f.resource_id for f in findings])
+        now = _utcnow()
+        return [ScanFindingResponse(**ScanFindingDAO.serialize(
+            f, shields.get(f.resource_id), now)) for f in findings], total
 
     # ------------------------------------------------------------------
     # Excel 导出
     # ------------------------------------------------------------------
     @classmethod
     def export_findings(cls, scan_id: int, finding_type: Optional[str],
-                        operator_id: Optional[int]) -> Tuple[BytesIO, str]:
+                        operator_id: Optional[int],
+                        dispositions: Optional[List[str]] = None
+                        ) -> Tuple[BytesIO, str]:
         """生成扫描结果 Excel（内存 BytesIO 直出，不落盘临时文件）。
 
         文件名沿老脚本约定：{账号}_{日期}_未配告警资源.xlsx。
@@ -523,7 +552,10 @@ class AlarmScanService:
         page, total_rows = 1, 0
         while True:
             findings, total = ScanFindingDAO.list_findings(
-                scan_id, finding_type=finding_type, page=page, per_page=_EXPORT_PAGE)
+                scan_id, finding_type=finding_type,
+                account_en_name=scan.account_en_name,
+                dispositions=dispositions,
+                page=page, per_page=_EXPORT_PAGE)
             for f in findings:
                 ws.append([
                     _FINDING_TYPE_LABELS.get(f.finding_type, f.finding_type),
@@ -544,7 +576,9 @@ class AlarmScanService:
         filename = f"{scan.account_en_name}_{date_str}_未配告警资源.xlsx"
         log_user_action(action='export_alarm_scan', operator_id=operator_id,
                         target_type='scan', target_id=scan.id,
-                        details={'finding_type': finding_type, 'rows': total_rows})
+                        details={'finding_type': finding_type,
+                                 'dispositions': dispositions,
+                                 'rows': total_rows})
         return buffer, filename
 
     @staticmethod
@@ -753,3 +787,130 @@ class AlarmScanService:
         except Exception:  # noqa: BLE001 —— tick 入口绝不外抛
             db.session.rollback()
             logger.exception("scan schedule tick failed")
+
+
+class ScanShieldService:
+    """扫描屏蔽（处置闭环）：真豁免监控的资源按 (账号, 资源 ID) 屏蔽。
+
+    写方法只 flush 不 commit（事务边界由路由 @with_transaction 控制）。
+    """
+    _AUDIT_TARGET = 'scan_shield'
+
+    @classmethod
+    def create_shield(cls, req: ScanShieldCreateRequest,
+                      operator_id: Optional[int]) -> ScanShieldResponse:
+        """创建屏蔽；POST 为 upsert：命中已有行（任何 status）则复活并覆盖字段。"""
+        account = CloudAccountDAO.get_by_en_name(req.account_en_name)
+        if not account:
+            raise ResourceNotFoundError("CloudAccount", req.account_en_name)
+        resource = ScanShieldDAO.get_active_resource(
+            req.account_en_name, req.resource_id)
+        if resource is None:
+            raise ValidationError(
+                f"资源不存在或已释放（id={req.resource_id}）")
+
+        expires_at = to_naive_utc(req.expires_at)
+        # 未显式提供名称时取当前资产名称作为快照（仅展示用）
+        resource_name = (req.resource_name if req.resource_name is not None
+                         else resource.resource_name)
+        shield = ScanShieldDAO.get_by_key(req.account_en_name, req.resource_id)
+        if shield is not None:
+            shield = ScanShieldDAO.update(shield, {
+                "reason": req.reason,
+                "expires_at": expires_at,
+                "resource_name": resource_name,
+                "status": 'active',
+                "created_by": operator_id,
+            })
+        else:
+            shield = ScanShieldDAO.create(
+                account_en_name=req.account_en_name,
+                resource_id=req.resource_id,
+                reason=req.reason,
+                resource_name=resource_name,
+                expires_at=expires_at,
+                created_by=operator_id,
+                status='active')
+
+        log_user_action(
+            action='scan_shield_create', operator_id=operator_id,
+            target_type=cls._AUDIT_TARGET, target_id=shield.id,
+            details={'account_en_name': shield.account_en_name,
+                     'resource_id': shield.resource_id,
+                     'expires_at': to_iso_utc(shield.expires_at)})
+        return ScanShieldResponse(**ScanShieldDAO.serialize(shield))
+
+    @classmethod
+    def update_shield(cls, shield_id: int, req: ScanShieldUpdateRequest,
+                      operator_id: Optional[int]) -> ScanShieldResponse:
+        shield = ScanShieldDAO.get_by_id(shield_id)
+        if not shield:
+            # 404 沿用全仓英文模板类（同 ScanSchedule/Scan 先例），中文化随存量批次统一转
+            raise ResourceNotFoundError("ScanShield", shield_id)
+        if shield.status != 'active':
+            raise ValidationError("该屏蔽已失效或已解除，请重新创建屏蔽")
+
+        updates: Dict[str, Any] = {}
+        if req.reason is not None:
+            updates['reason'] = req.reason
+        if 'expires_at' in req.model_fields_set:
+            # 显式 null = 转永久
+            updates['expires_at'] = to_naive_utc(req.expires_at)
+        if 'resource_name' in req.model_fields_set:
+            updates['resource_name'] = req.resource_name
+        shield = ScanShieldDAO.update(shield, updates)
+
+        log_user_action(
+            action='scan_shield_update', operator_id=operator_id,
+            target_type=cls._AUDIT_TARGET, target_id=shield.id,
+            details={'account_en_name': shield.account_en_name,
+                     'resource_id': shield.resource_id,
+                     'expires_at': to_iso_utc(shield.expires_at)})
+        return ScanShieldResponse(**ScanShieldDAO.serialize(shield))
+
+    @classmethod
+    def revoke_shield(cls, shield_id: int,
+                      operator_id: Optional[int]) -> ScanShieldResponse:
+        """软删：置 revoked 保留行；已 revoked 幂等成功。"""
+        shield = ScanShieldDAO.get_by_id(shield_id)
+        if not shield:
+            raise ResourceNotFoundError("ScanShield", shield_id)
+        if shield.status != 'revoked':
+            shield = ScanShieldDAO.update(shield, {'status': 'revoked'})
+        log_user_action(
+            action='scan_shield_revoke', operator_id=operator_id,
+            target_type=cls._AUDIT_TARGET, target_id=shield.id,
+            details={'account_en_name': shield.account_en_name,
+                     'resource_id': shield.resource_id,
+                     'expires_at': to_iso_utc(shield.expires_at)})
+        return ScanShieldResponse(**ScanShieldDAO.serialize(shield))
+
+    @classmethod
+    def list_shields(cls, account_en_name: Optional[str], status: str,
+                     page: int, per_page: int
+                     ) -> Tuple[List[ScanShieldResponse], int]:
+        shields, total = ScanShieldDAO.list_shields(
+            account_en_name=account_en_name, status=status,
+            page=page, per_page=per_page)
+        now = _utcnow()
+        return [ScanShieldResponse(**ScanShieldDAO.serialize(s, now))
+                for s in shields], total
+
+    @classmethod
+    def release_orphan_shields(cls, account_en_name: str) -> int:
+        """资源已不在当前资产清单（active）→ 该账号 active 屏蔽置 released。
+
+        扫描 worker 开头调用，findings 生成前完成；逐条 logger.info（系统动作，
+        不写用户审计）。不 commit，事务跟随扫描任务既有纪律。返回释放条数。
+        """
+        orphans = ScanShieldDAO.list_orphan_shields(account_en_name)
+        now = _utcnow()
+        for shield in orphans:
+            shield.status = 'released'
+            shield.updated_at = now
+            db.session.add(shield)
+            logger.info(
+                "scan shield #%s released: resource %s no longer active "
+                "for account %s", shield.id, shield.resource_id,
+                account_en_name)
+        return len(orphans)

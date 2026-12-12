@@ -18,10 +18,15 @@ from app.schemas.alarm_scan_schema import (FindingListQuery,
                                            ScanScheduleCreateRequest,
                                            ScanScheduleListQuery,
                                            ScanScheduleUpdateRequest,
+                                           ScanShieldCreateRequest,
+                                           ScanShieldListQuery,
+                                           ScanShieldUpdateRequest,
                                            ScanStartRequest)
-from app.services.alarm_scan_service import AlarmScanService
+from app.services.alarm_scan_service import (AlarmScanService,
+                                             ScanShieldService)
 from app.services.auth_service import require_auth, require_role
 from app.utils.api_response import api_response, api_response_pagination
+from app.utils.transaction import with_transaction
 
 bp = Blueprint('alarm_scan', __name__, url_prefix='/api')
 
@@ -85,6 +90,7 @@ def list_findings(scan_id):
         resource_type=query.resource_type,
         region=query.region,
         keyword=query.keyword,
+        dispositions=query.disposition,
         page=query.page,
         per_page=query.per_page,
     )
@@ -102,7 +108,8 @@ def export_scan(scan_id):
     query = ScanExportQuery(**request.args)
     current = request.current_user
     buffer, filename = AlarmScanService.export_findings(
-        scan_id, finding_type=query.finding_type, operator_id=current['id'])
+        scan_id, finding_type=query.finding_type, operator_id=current['id'],
+        dispositions=query.disposition)
     return send_file(
         buffer,
         as_attachment=True,
@@ -263,3 +270,59 @@ def delete_scan_schedule(schedule_id):
     current = request.current_user
     AlarmScanService.delete_schedule(schedule_id, operator_id=current['id'])
     return api_response(message="Deleted")
+
+
+# ---------------------------------------------------------------------------
+# 扫描屏蔽（处置闭环）：真豁免监控的资源按 (账号, 资源 ID) 入屏蔽表
+# ---------------------------------------------------------------------------
+
+@bp.route('/scan-shields', methods=['GET'])
+@require_auth
+def list_scan_shields():
+    query = ScanShieldListQuery(**request.args)
+    items, total = ScanShieldService.list_shields(
+        account_en_name=query.account_en_name, status=query.status,
+        page=query.page, per_page=query.per_page)
+    return api_response_pagination(items=items, total=total,
+                                   page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scan-shields', methods=['POST'])
+@require_auth
+@require_role(['admin', 'oper'])
+@with_transaction
+def create_scan_shield():
+    """创建屏蔽（upsert：同账号+资源已有行时复活并覆盖字段）。"""
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('请求体不能为空')
+    req = ScanShieldCreateRequest(**data)
+    current = request.current_user
+    shield = ScanShieldService.create_shield(req, operator_id=current['id'])
+    return api_response(status=201, data=shield.model_dump(mode="json"))
+
+
+@bp.route('/scan-shields/<int:shield_id>', methods=['PUT'])
+@require_auth
+@require_role(['admin', 'oper'])
+@with_transaction
+def update_scan_shield(shield_id):
+    data = request.get_json(silent=True)
+    if not data:
+        raise ValidationError('请求体不能为空')
+    req = ScanShieldUpdateRequest(**data)
+    current = request.current_user
+    shield = ScanShieldService.update_shield(
+        shield_id, req, operator_id=current['id'])
+    return api_response(data=shield.model_dump(mode="json"))
+
+
+@bp.route('/scan-shields/<int:shield_id>', methods=['DELETE'])
+@require_auth
+@require_role(['admin', 'oper'])
+@with_transaction
+def revoke_scan_shield(shield_id):
+    """软删：置 revoked 保留行（已 revoked 幂等成功）。"""
+    current = request.current_user
+    ScanShieldService.revoke_shield(shield_id, operator_id=current['id'])
+    return api_response(message="已解除")
