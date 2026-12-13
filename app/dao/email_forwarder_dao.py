@@ -5,6 +5,22 @@ from app.models.email_forwarder import MailboxAccount, ForwardRule, ShieldRule, 
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timezone
 
+# 列表搜索的 LIKE 转义：用户输入的 % / _ / 反斜杠按字面量匹配
+# （与 ScanFindingDAO.list_findings 同一先例，配合 escape='\\' 使用）
+_SHIELD_SEARCH_FIELDS = (
+    'from_contain', 'from_not_contain',
+    'to_contain', 'to_not_contain',
+    'cc_contain', 'cc_not_contain',
+    'subject_contain', 'subject_not_contain',
+    'body_contain', 'body_not_contain',
+)
+
+
+def _escape_like(s: str) -> str:
+    """转义 LIKE 用户输入中的通配符（配合 escape='\\\\'）。"""
+    return s.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+
 # ======================
 # MailboxAccount DAO
 # ======================
@@ -111,11 +127,15 @@ class ForwardRuleDAO:
         *,
         is_active: Optional[bool] = None,
         page: int = 1,
-        per_page: int = 20
+        per_page: int = 20,
+        rule_name: Optional[str] = None
     ) -> Tuple[List[Dict], int]:
         query = ForwardRule.query.filter_by(mailbox_id=mailbox_id)
         if is_active is not None:
             query = query.filter_by(is_active=is_active)
+        if rule_name:
+            like = f"%{_escape_like(rule_name)}%"
+            query = query.filter(ForwardRule.rule_name.like(like, escape='\\'))
 
         total = query.count()
         items = query.order_by(ForwardRule.exec_order).paginate(
@@ -229,11 +249,19 @@ class ShieldRuleDAO:
         *,
         is_active: Optional[bool] = None,
         page: int = 1,
-        per_page: int = 20
+        per_page: int = 20,
+        search: Optional[str] = None
     ) -> Tuple[List[Dict], int]:
-        query = ShieldRule.query.filter_by(mailbox_id=mailbox_id).order_by(ShieldRule.created_at.desc())
+        query = ShieldRule.query.filter_by(mailbox_id=mailbox_id)
         if is_active is not None:
             query = query.filter_by(is_active=is_active)
+        if search:
+            like = f"%{_escape_like(search)}%"
+            query = query.filter(db.or_(*[
+                getattr(ShieldRule, field).like(like, escape='\\')
+                for field in _SHIELD_SEARCH_FIELDS
+            ]))
+        query = query.order_by(ShieldRule.created_at.desc())
 
         total = query.count()
         items = query.paginate(page=page, per_page=per_page, error_out=False).items

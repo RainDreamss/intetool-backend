@@ -20,6 +20,9 @@ from app.utils.transaction import with_transaction  # ← 假设装饰器在此�
 
 bp = Blueprint('email_forwarder', __name__, url_prefix='/api')
 
+# 列表过滤参数（rule_name / search）的字符串长度上限
+_FILTER_MAX_LEN = 200
+
 # def _get_operator_info():
 #     operator_id = getattr(request, 'current_user_id', None)
 #     operator_username = getattr(request, 'current_user_name', None)
@@ -178,7 +181,14 @@ def list_forward_rules():
     if is_active is not None:
         is_active = is_active.lower() in ('true', '1', 'yes')
 
-    items, total = EmailForwarderService.list_forward_rules(mailbox_id, is_active, pagination.page, pagination.per_page)
+    rule_name = request.args.get('rule_name')
+    if rule_name is not None and len(rule_name) > _FILTER_MAX_LEN:
+        raise ValidationError(f"rule_name 长度不能超过 {_FILTER_MAX_LEN} 个字符")
+
+    items, total = EmailForwarderService.list_forward_rules(
+        mailbox_id, is_active, pagination.page, pagination.per_page,
+        rule_name=rule_name
+    )
     return api_response_pagination(items=items, total=total, per_page=pagination.per_page, page=pagination.page)
 
 
@@ -247,9 +257,16 @@ def list_shield_rules():
     is_active = request.args.get('is_active')
     if is_active is not None:
         is_active = is_active.lower() in ('true', '1', 'yes')
+
+    search = request.args.get('search')
+    if search is not None and len(search) > _FILTER_MAX_LEN:
+        raise ValidationError(f"search 长度不能超过 {_FILTER_MAX_LEN} 个字符")
     ###############################################################################
 
-    items, total = EmailForwarderService.list_shield_rules(mailbox_id, is_active, pagination.page, pagination.per_page)
+    items, total = EmailForwarderService.list_shield_rules(
+        mailbox_id, is_active, pagination.page, pagination.per_page,
+        search=search
+    )
     return api_response_pagination(items=items, total=total, per_page=pagination.per_page, page=pagination.page)
 
 @bp.route('/shield-rules/<int:rule_id>', methods=['GET'])

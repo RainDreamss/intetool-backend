@@ -238,13 +238,15 @@ class EmailForwarderService:
         mailbox_id: int,
         is_active: Optional[bool] = None,
         page: int = 1,
-        per_page: int = 20
+        per_page: int = 20,
+        rule_name: Optional[str] = None
     ) -> Tuple[List[ForwardRuleResponse], int]:
         dicts, total = ForwardRuleDAO.list_rules_by_mailbox(
             mailbox_id=mailbox_id,
             is_active=is_active,
             page=page,
-            per_page=per_page
+            per_page=per_page,
+            rule_name=rule_name
         )
         return [ForwardRuleResponse(**d) for d in dicts], total
 
@@ -370,13 +372,15 @@ class EmailForwarderService:
         mailbox_id: int,
         is_active: Optional[bool] = None,
         page: int = 1,
-        per_page: int = 20
+        per_page: int = 20,
+        search: Optional[str] = None
     ) -> Tuple[List[ShieldRuleResponse], int]:
         dicts, total = ShieldRuleDAO.list_shield_rules_by_mailbox(
             mailbox_id=mailbox_id,
             is_active=is_active,
             page=page,
-            per_page=per_page
+            per_page=per_page,
+            search=search
         )
         return [ShieldRuleResponse(**d) for d in dicts], total
 

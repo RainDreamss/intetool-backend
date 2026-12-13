@@ -281,6 +281,7 @@ mailbox（被监控邮箱）
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
 | `mailbox_id` | int | ✅ | **缺失 → 400 `Validation_Error`（`mailbox_id is required`）；非整数 → 400（`mailbox_id must be integer`）** |
+| `rule_name`（本版新增） | string | ❌ | 按规则名做子串模糊匹配（大小写不敏感）；用户输入中的 `%` / `_` 按字面量匹配；≤ 200 字符，超长 → 400 `Validation_Error`。示例：`rule_name=fake-alert-rule` |
 | `is_active` | bool | ❌ | 0.3 |
 | `page` / `per_page` | int | ❌ | 0.3 |
 
@@ -351,7 +352,14 @@ mailbox（被监控邮箱）
 
 - **URL**: ``（完整路径 `/api/shield-rules`） ｜ **Method**: `GET` ｜ **权限**: 🔑 任意登录角色
 
-**Query 参数**: `mailbox_id`（必填，规则同 3.1）、`is_active`、`page` / `per_page`
+**Query 参数**:
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|:----:|------|
+| `mailbox_id` | int | ✅ | 规则同 3.1（缺失/非整数 → 400 `Validation_Error`） |
+| `search`（本版新增） | string | ❌ | 对 10 个匹配条件字段（`from_contain` / `from_not_contain` / `to_contain` / `to_not_contain` / `cc_contain` / `cc_not_contain` / `subject_contain` / `subject_not_contain` / `body_contain` / `body_not_contain`）做 OR 子串模糊匹配（大小写不敏感）；用户输入中的 `%` / `_` 按字面量匹配；≤ 200 字符，超长 → 400 `Validation_Error`。示例：`search=fake-spam-keyword` |
+| `is_active` | bool | ❌ | 0.3 |
+| `page` / `per_page` | int | ❌ | 0.3 |
 
 **Response**: `data.items` 按 `created_at` 降序。
 
