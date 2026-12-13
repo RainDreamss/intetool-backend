@@ -53,19 +53,27 @@ class RemoteHostDAO:
     def create_remote_host(
         host: str,
         username: str,
-        password: str,
-        remark: Optional[str] = None
+        password: Optional[str],
+        remark: Optional[str] = None,
+        port: int = 22,
+        auth_type: str = 'password',
+        private_key: Optional[str] = None
     ) -> Dict:
         """
-        创建远程主机记录，密码自动加密。
+        创建远程主机记录，密码 / 私钥自动加密。
         仅 add 到 session，不 commit。
         """
         remote = RemoteHost(
             host=host,
             username=username,
+            port=port,
+            auth_type=auth_type,
             remark=remark
         )
-        remote.password = password  # 触发 setter 自动加密
+        if password is not None:
+            remote.password = password  # 触发 setter 自动加密
+        if private_key is not None:
+            remote.private_key = private_key  # 触发 setter 自动加密
         db.session.add(remote)
         db.session.flush()  # 获取 ID
         return RemoteHostDAO._serialize_remote_host(remote)
@@ -73,22 +81,24 @@ class RemoteHostDAO:
     @staticmethod
     def update_remote_host(host_id: int, update_data: dict) -> Optional[Dict]:
         """
-        更新远程主机信息（支持 host, username, password, remark）
-        密码若提供则自动加密。
+        更新远程主机信息（支持 host, username, port, auth_type, password, private_key, remark）
+        密码 / 私钥若提供则自动加密。
         不 commit。
         """
         remote = RemoteHost.query.get(host_id)
         if not remote:
             return None
 
-        allowed_fields = {'host', 'username', 'remark'}
+        allowed_fields = {'host', 'username', 'port', 'auth_type', 'remark'}
         for key, value in update_data.items():
             if key in allowed_fields and value is not None:
                 setattr(remote, key, value)
 
-        # 特殊处理 password
+        # 特殊处理 password / private_key
         if 'password' in update_data and update_data['password'] is not None:
             remote.password = update_data['password']  # 自动加密
+        if 'private_key' in update_data and update_data['private_key'] is not None:
+            remote.private_key = update_data['private_key']  # 自动加密
 
         db.session.add(remote)
         return RemoteHostDAO._serialize_remote_host(remote)
@@ -130,6 +140,8 @@ class RemoteHostDAO:
             "id": remote.id,
             "host": remote.host,
             "username": remote.username,
+            "port": remote.port or 22,
+            "auth_type": remote.auth_type or 'password',
             "remark": remote.remark,
             "created_at": to_iso_utc(remote.created_at),
             "updated_at": to_iso_utc(remote.updated_at),

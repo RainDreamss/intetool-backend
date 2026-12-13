@@ -21,6 +21,8 @@
   "id": 3,
   "host": "192.0.2.161",
   "username": "root",
+  "port": 22,
+  "auth_type": "password",
   "remark": "DNS 主节点",
   "created_at": "2026-09-01T10:00:00",
   "updated_at": "2026-09-20T15:30:00"
@@ -32,8 +34,12 @@
 | `id` | int | 主机记录 ID（hosts 操作接口的 `host_id` 即此值） |
 | `host` | string | IPv4 地址或域名 |
 | `username` | string | SSH 用户名 |
+| `port` | int | SSH 端口，1–65535，默认 `22` |
+| `auth_type` | string | 认证方式：`password` / `key`，默认 `password` |
 | `remark` | string \| null | 备注 |
 | `created_at` / `updated_at` | string \| null | ISO 8601 时间 |
+
+> `password` / `private_key` 仅写入，任何响应均不返回。
 
 ### 0.2 字段校验规则（创建/更新）
 
@@ -41,7 +47,10 @@
 |------|------|
 | `host` | 合法 IPv4 或域名（`^[a-zA-Z0-9]...` 域名正则），≤ 255 字符；`host + username` 组合唯一 |
 | `username` | 字母开头，仅字母/数字/`.`/`_`/`-`，≤ 64 字符 |
-| `password` | 1–256 字符（仅写入，任何响应不返回） |
+| `port` | 1–65535 的整数，默认 `22` |
+| `auth_type` | `password` 或 `key`，默认 `password` |
+| `password` | 1–256 字符（仅写入，任何响应不返回）；`auth_type=password` 时必填 |
+| `private_key` | PEM 文本，≤ 20000 字符（仅写入，任何响应不返回）；`auth_type=key` 时必填 |
 | `remark` | ≤ 256 字符，可选 |
 
 ### 0.3 hosts 记录与分页结构
@@ -71,6 +80,17 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - 一行含多个主机名时，**每个主机名各生成一条记录**（上例 `web01`、`api` 两条）
 - 传 `base_domain`（如 `"example.com"`）时，未包含该域名的主机名自动拼接为 FQDN（`web01` → `web01.example.com`）
 - 解析不到有效记录 → 400 `Invalid_Input`
+
+### 0.5 认证方式与 sudo 语义
+
+- **认证方式**：`auth_type=password` 用 `password` 登录；`auth_type=key` 用 `private_key` 登录。
+  私钥与密码一样加密存库，任何响应不回显。
+- **私钥格式**：支持 RSA / Ed25519 / ECDSA 的 PEM 文本；带口令的私钥暂不支持（创建时不校验格式，首次连接时报 400）。
+- **非 root 用户写操作自动 sudo**：写 `/etc/hosts` 的命令（bulk-add、bulk-delete）会自动包裹为 `sudo` 执行。
+  - 密码认证：`sudo -S`，密码经 stdin 传入，不出现在进程命令行参数中。
+  - 密钥认证：`sudo -n`，要求目标机为该用户配置 NOPASSWD sudo，否则写操作失败。
+- **读操作不 sudo**：读取、搜索（`/read`、`/search`、`/batch-search`）直接执行，因为 `/etc/hosts` 世界可读。
+- **root 用户**：写命令不包裹 sudo，行为与旧版完全一致。
 
 ---
 
@@ -309,10 +329,11 @@ curl -X POST http://<host>:5000/api/remotehosts/batch-search \
 ## 5. 备注（实现约定）
 
 1. **SSH 执行方式**: 读取用 `grep`/`sed` 过滤分页；添加用 `echo >> /etc/hosts`（参数经 `shlex.quote` 转义）；
-   删除用 `sed -i -E` 按转义后的正则整行删除。目标机需为 Linux 且 SSH 用户有 `/etc/hosts` 写权限。
+   删除用 `sed -i -E` 按转义后的正则整行删除。目标机需为 Linux；root 用户需有 `/etc/hosts` 写权限，
+   非 root 用户需具备 sudo 权限（语义见 0.5）。
 2. **搜索为拉全量后内存过滤**: 超大 hosts 文件（数万行）时 9/10 接口耗时随文件行数增长。
 3. **部分成功模型**: bulk-add / bulk-delete 单条失败不回滚已成功条目，前端应按 `results[].status` 逐条展示。
 4. **审计**: 增删操作会记录成功变更的完整记录明细（ip/hostname 列表）；读与搜索记录查询条件。
 5. **已知小问题**: 路由层读取操作人用户名的属性（`request.current_user_name`）当前未被鉴权装饰器注入，
    审计日志中 `operator_username` 可能为空（`operator_id` 正常），待修复。
-6. 创建接口要求 `Authorization` 合法，否则在参数校验前即返回 401；凭证密码明文入库，请控制库表访问权限。
+6. 创建接口要求 `Authorization` 合法，否则在参数校验前即返回 401；凭证密码与私钥均加密入库，请控制库表访问权限。

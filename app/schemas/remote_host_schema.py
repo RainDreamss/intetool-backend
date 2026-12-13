@@ -1,5 +1,5 @@
-from pydantic import BaseModel, field_validator, ConfigDict
-from typing import Optional, List
+from pydantic import BaseModel, field_validator, model_validator, Field, ConfigDict
+from typing import Optional, List, Literal
 from datetime import datetime
 from app.schemas.common_schema import UTCDatetime, OptionalUTCDatetime
 import re
@@ -44,6 +44,14 @@ class RemoteHostBaseSchema(BaseModel):
         return v
 
     @staticmethod
+    def validate_private_key(v: Optional[str]) -> Optional[str]:
+        if v is not None:
+            v = v.strip()
+            if len(v) > 20000:
+                raise ValueError("Private key must not exceed 20000 characters")
+        return v
+
+    @staticmethod
     def validate_remark(v: Optional[str]) -> Optional[str]:
         if v is not None:
             v = v.strip()
@@ -57,7 +65,10 @@ class RemoteHostBaseSchema(BaseModel):
 class RemoteHostCreateRequest(RemoteHostBaseSchema):
     host: str
     username: str
-    password: str
+    port: int = Field(default=22, ge=1, le=65535)
+    auth_type: Literal['password', 'key'] = 'password'
+    password: Optional[str] = None
+    private_key: Optional[str] = Field(default=None, max_length=20000)
     remark: Optional[str] = None
 
     @field_validator('host')
@@ -70,17 +81,38 @@ class RemoteHostCreateRequest(RemoteHostBaseSchema):
 
     @field_validator('password')
     def _validate_password(cls, v):
+        # 空字符串视为未提供：密钥认证可完全不带密码，
+        # 密码认证的必填校验由 model_validator 统一给出
+        if not v:
+            return None
         return cls.validate_password(v)
+
+    @field_validator('private_key')
+    def _validate_private_key(cls, v):
+        return cls.validate_private_key(v)
 
     @field_validator('remark')
     def _validate_remark(cls, v):
         return cls.validate_remark(v)
 
+    @model_validator(mode='after')
+    def _validate_auth_credentials(self):
+        if self.auth_type == 'password':
+            if not self.password:
+                raise ValueError("Password is required for password authentication")
+        else:
+            if not self.private_key:
+                raise ValueError("Private key is required for key authentication")
+        return self
+
 
 class RemoteHostUpdateRequest(RemoteHostBaseSchema):
     host: Optional[str] = None
     username: Optional[str] = None
+    port: Optional[int] = Field(default=None, ge=1, le=65535)
+    auth_type: Optional[Literal['password', 'key']] = None
     password: Optional[str] = None
+    private_key: Optional[str] = Field(default=None, max_length=20000)
     remark: Optional[str] = None
 
     @field_validator('host')
@@ -93,7 +125,14 @@ class RemoteHostUpdateRequest(RemoteHostBaseSchema):
 
     @field_validator('password')
     def _validate_password(cls, v):
-        return cls.validate_password(v) if v is not None else v
+        # 空字符串视为未修改，保持部分更新语义
+        if not v:
+            return None
+        return cls.validate_password(v)
+
+    @field_validator('private_key')
+    def _validate_private_key(cls, v):
+        return cls.validate_private_key(v)
 
     @field_validator('remark')
     def _validate_remark(cls, v):
@@ -106,6 +145,8 @@ class RemoteHostResponse(BaseModel):
     id: int
     host: str
     username: str
+    port: int
+    auth_type: str
     remark: Optional[str] = None
     created_at: OptionalUTCDatetime = None
     updated_at: OptionalUTCDatetime = None

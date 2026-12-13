@@ -1,4 +1,5 @@
 import paramiko
+import io
 import re
 import math
 import shlex
@@ -52,17 +53,25 @@ class RemoteHostService:
         if not remote:
             raise ResourceNotFoundError("RemoteHost", host_id)
 
+        # 认证参数在建连前准备完毕：密钥解析失败属业务校验错误（400），
+        # 不应落入下方建连阶段的 paramiko 异常映射。
+        connect_kwargs = {
+            "hostname": remote.host,
+            "username": remote.username,
+            "port": remote.port or 22,
+            "timeout": 10,
+        }
+        if (remote.auth_type or 'password') == 'key':
+            connect_kwargs["pkey"] = RemoteHostService._load_private_key(remote.private_key)
+        else:
+            connect_kwargs["password"] = remote.password
+
         ssh = paramiko.SSHClient()
         ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
         # 第一个 try：只负责建连，把 paramiko/网络异常映射为业务异常
         try:
-            ssh.connect(
-                hostname=remote.host,
-                username=remote.username,
-                password=remote.password,
-                timeout=10
-            )
+            ssh.connect(**connect_kwargs)
         except paramiko.AuthenticationException as e:
             ssh.close()
             raise SSHAuthError("Invalid username or password (stored credential may be outdated)") from e
@@ -84,6 +93,64 @@ class RemoteHostService:
             raise SSHConnectionError(f"SSH command execution failed: {str(e)}") from e
         finally:
             ssh.close()
+
+    @staticmethod
+    def _load_private_key(text: Optional[str]) -> paramiko.PKey:
+        """把 PEM 文本解析为 paramiko 私钥对象（支持 RSA / Ed25519 / ECDSA）。
+
+        带口令的私钥不在支持范围内（from_private_key 未提供 passphrase，
+        会抛 SSHException），最终归入「私钥格式无法识别」。
+        """
+        if not text:
+            raise ValidationError("该主机配置为密钥认证但私钥为空")
+
+        for key_cls in (paramiko.Ed25519Key, paramiko.RSAKey, paramiko.ECDSAKey):
+            try:
+                return key_cls.from_private_key(io.StringIO(text))
+            except (paramiko.SSHException, ValueError):
+                continue
+        raise ValidationError(
+            "私钥格式无法识别（支持 RSA / Ed25519 / ECDSA，不支持带口令私钥）"
+        )
+
+    @staticmethod
+    def _build_write_command(plain_cmd: str, remote) -> str:
+        """为非 root 用户的写命令套上 sudo；root 用户保持原命令不变。
+
+        仅用于写命令（echo >> /etc/hosts、sed -i）。读命令（grep / sed -n）
+        对 /etc/hosts 世界可读，不加 sudo。
+        """
+        if remote.username == 'root':
+            return plain_cmd
+        quoted = f"sh -c {shlex.quote(plain_cmd)}"
+        if (remote.auth_type or 'password') == 'key':
+            # 密钥认证无法向 sudo 提供密码，要求目标机配置 NOPASSWD
+            return f"sudo -n -p '' {quoted}"
+        return f"sudo -S -p '' {quoted}"
+
+    @staticmethod
+    def _exec_write_command(ssh: paramiko.SSHClient, plain_cmd: str, remote) -> Tuple[int, str]:
+        """执行写命令，返回 (exit_code, stderr_text)。
+
+        非 root + 密码认证时经 stdin 把密码喂给 sudo -S（不走命令行，避免进 ps）。
+        """
+        cmd = RemoteHostService._build_write_command(plain_cmd, remote)
+        stdin, stdout, stderr = ssh.exec_command(cmd)
+        if remote.username != 'root' and (remote.auth_type or 'password') == 'password':
+            stdin.write((remote.password or '') + '\n')
+            stdin.flush()
+        exit_code = stdout.channel.recv_exit_status()
+        err = stderr.read().decode('utf-8').strip()
+        return exit_code, err
+
+    @staticmethod
+    def _write_failure_reason(err: str, default: str) -> str:
+        if 'sudo' in err.lower():
+            return (
+                "sudo 执行失败：密钥认证的非 root 用户需在目标机配置 NOPASSWD sudo；"
+                "密码用户请确认该用户有 sudo 权限"
+            )
+        return err or default
 
     @staticmethod
     def _record_exists(ssh: paramiko.SSHClient, ip: str, hostname: str) -> bool:
@@ -185,6 +252,7 @@ class RemoteHostService:
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
             raise ResourceNotFoundError("RemoteHost", host_id)
+        remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
 
         try:
             with RemoteHostService._ssh_connection_from_id(host_id) as ssh:
@@ -207,18 +275,17 @@ class RemoteHostService:
                         continue
 
                     cmd = f'echo {shlex.quote(ip)} {shlex.quote(hostname)} >> /etc/hosts'
-                    _, stdout, stderr = ssh.exec_command(cmd)
-                    exit_code = stdout.channel.recv_exit_status()
+                    exit_code, err = RemoteHostService._exec_write_command(ssh, cmd, remote)
                     if exit_code == 0:
                         results.append({
                             "ip": ip, "hostname": hostname,
                             "status": "success", "reason": ""
                         })
                     else:
-                        err = stderr.read().decode('utf-8').strip()
                         results.append({
                             "ip": ip, "hostname": hostname,
-                            "status": "failed", "reason": err or "写入失败"
+                            "status": "failed",
+                            "reason": RemoteHostService._write_failure_reason(err, "写入失败")
                         })
 
                 success_count = len([r for r in results if r['status'] == 'success'])
@@ -274,6 +341,7 @@ class RemoteHostService:
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
             raise ResourceNotFoundError("RemoteHost", host_id)
+        remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
 
         try:
             with RemoteHostService._ssh_connection_from_id(host_id) as ssh:
@@ -299,18 +367,17 @@ class RemoteHostService:
                     host_esc = re.escape(hostname)
                     pattern = f'^[[:space:]]*{ip_esc}[[:space:]]+{host_esc}([[:space:]]|$)'
                     cmd = f"sed -i -E '/{pattern}/d' /etc/hosts"
-                    _, stdout, stderr = ssh.exec_command(cmd)
-                    exit_code = stdout.channel.recv_exit_status()
+                    exit_code, err = RemoteHostService._exec_write_command(ssh, cmd, remote)
                     if exit_code == 0:
                         results.append({
                             "ip": ip, "hostname": hostname,
                             "status": "success", "reason": ""
                         })
                     else:
-                        err = stderr.read().decode('utf-8').strip()
                         results.append({
                             "ip": ip, "hostname": hostname,
-                            "status": "failed", "reason": err or "Delete 失败"
+                            "status": "failed",
+                            "reason": RemoteHostService._write_failure_reason(err, "Delete 失败")
                         })
 
                 success_count = len([r for r in results if r['status'] == 'success'])
@@ -812,8 +879,11 @@ class RemoteHostService:
             host_dict = RemoteHostDAO.create_remote_host(
                 host=request.host,
                 username=request.username,
-                password=request.password,
-                remark=request.remark
+                password=request.password or None,
+                remark=request.remark,
+                port=request.port,
+                auth_type=request.auth_type,
+                private_key=request.private_key or None
             )
             db.session.commit()
         except IntegrityError:
@@ -821,7 +891,12 @@ class RemoteHostService:
             log_user_action(
                 action='create_remote_host',
                 operator_id=operator_id,
-                details={'host': request.host, 'username': request.username},
+                details={
+                    'host': request.host,
+                    'username': request.username,
+                    'port': request.port,
+                    'auth_type': request.auth_type,
+                },
                 status='failed',
                 error='Host and username combination already exists'
             )
@@ -831,7 +906,12 @@ class RemoteHostService:
             log_user_action(
                 action='create_remote_host',
                 operator_id=operator_id,
-                details={'host': request.host, 'username': request.username},
+                details={
+                    'host': request.host,
+                    'username': request.username,
+                    'port': request.port,
+                    'auth_type': request.auth_type,
+                },
                 status='failed',
                 error=f'Database error: {str(e)}'
             )
@@ -840,7 +920,12 @@ class RemoteHostService:
         log_user_action(
             action='create_remote_host',
             operator_id=operator_id,
-            details={'host': request.host, 'username': request.username},
+            details={
+                'host': request.host,
+                'username': request.username,
+                'port': request.port,
+                'auth_type': request.auth_type,
+            },
             target_type='remote_host',
             target_id=host_dict['id'],
         )
@@ -867,6 +952,9 @@ class RemoteHostService:
 
         update_data = request.model_dump(exclude_unset=True)
         clean_data = {k: v for k, v in update_data.items() if v is not None}
+        # 空字符串私钥视为未提供，避免把空值加密入库
+        if 'private_key' in clean_data and not (clean_data['private_key'] or '').strip():
+            clean_data.pop('private_key')
 
         if not clean_data:
             log_user_action(
@@ -877,6 +965,16 @@ class RemoteHostService:
                 details={'updated_fields': []}
             )
             return RemoteHostResponse(**existing)
+
+        # 跨字段完整性只能在此判断（schema 拿不到库内已有凭证）
+        remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
+        target_auth_type = clean_data.get('auth_type') or existing.get('auth_type') or 'password'
+        if target_auth_type == 'key':
+            if not clean_data.get('private_key') and not remote._private_key:
+                raise ValidationError("切换到密钥认证需要提供私钥")
+        else:
+            if not clean_data.get('password') and not remote._password:
+                raise ValidationError("切换到密码认证需要提供密码")
 
         try:
             updated_dict = RemoteHostDAO.update_remote_host(host_id, clean_data)
@@ -912,7 +1010,11 @@ class RemoteHostService:
             operator_id=operator_id,
             target_type='remote_host',
             target_id=host_id,
-            details={'updated_fields': list(clean_data.keys())}
+            details={
+                'updated_fields': list(clean_data.keys()),
+                'port': updated_dict.get('port'),
+                'auth_type': updated_dict.get('auth_type'),
+            }
         )
         return RemoteHostResponse(**updated_dict)
 
