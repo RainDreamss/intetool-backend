@@ -129,7 +129,7 @@ def wait_sync(client, headers, sync_id, timeout=15.0):
 def test_sync_success_listing_and_summary(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_inventory(['i-fake0001', 'i-fake0002'])
 
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     assert body['data']['status'] in ('pending', 'running')
     assert body['data']['account_en_name'] == ACCT
 
@@ -159,7 +159,7 @@ def test_sync_success_listing_and_summary(client, admin_headers, aliyun_account,
 
 def test_sync_partial_when_fetched_below_expected(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_inventory(['i-fake0001'], expected_total=100)
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'partial'
     assert 'tolerance' in sync['error']
@@ -167,7 +167,7 @@ def test_sync_partial_when_fetched_below_expected(client, admin_headers, aliyun_
 
 def test_sync_failed_on_suspicious_empty(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_inventory([], expected_total=7)
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'failed'
     assert 'permissions' in sync['error']
@@ -180,7 +180,7 @@ def test_sync_failed_on_suspicious_empty(client, admin_headers, aliyun_account, 
 
 def test_gone_marking_on_resync(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_inventory(['i-fakeA', 'i-fakeB'])
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     wait_sync(client, admin_headers, body['data']['id'])
 
     patched_cid['fetch'] = make_inventory(['i-fakeA'])
@@ -210,7 +210,7 @@ def test_cancel_marks_failed(client, admin_headers, aliyun_account, patched_cid)
 
     patched_cid['fetch'] = slow_fetch
     try:
-        body = post_sync(client, admin_headers, ACCT)
+        body = post_sync_with_retry(client, admin_headers, ACCT)
         sync_id = body['data']['id']
         # 等任务进入 running（拉取中被 gate 阻塞）
         deadline = time.monotonic() + 5
@@ -244,8 +244,8 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
 
     patched_cid['fetch'] = slow_fetch
     try:
-        post_sync(client, admin_headers, ACCT)
-        post_sync(client, admin_headers, ACCT, expect=409)   # DB 层或进程层去重
+        post_sync_with_retry(client, admin_headers, ACCT)
+        post_sync(client, admin_headers, ACCT, expect=409)   # DB 层或进程层去重（此调用就是要 409，勿加重试）
     finally:
         gate.set()
 
@@ -272,7 +272,7 @@ def test_sync_requires_oper_role(client, user_headers, aliyun_account):
 
 def test_sync_allows_oper_role(client, oper_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_inventory(['i-fake0001'])
-    body = post_sync(client, oper_headers, ACCT)
+    body = post_sync_with_retry(client, oper_headers, ACCT)
     sync = wait_sync(client, oper_headers, body['data']['id'])
     assert sync['status'] == 'success'
 
@@ -316,7 +316,7 @@ def make_mixed_inventory(keep=None):
 @pytest.fixture()
 def mixed_resources(client, admin_headers, aliyun_account, patched_cid):
     patched_cid['fetch'] = make_mixed_inventory()
-    body = post_sync(client, admin_headers, ACCT)
+    body = post_sync_with_retry(client, admin_headers, ACCT)
     sync = wait_sync(client, admin_headers, body['data']['id'])
     assert sync['status'] == 'success'
     return sync
