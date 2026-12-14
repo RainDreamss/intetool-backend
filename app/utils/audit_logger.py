@@ -23,6 +23,7 @@ TARGET_TYPES = (
     'shield_rule',
     'remote_host',
     'scan_shield',
+    'smtp_setting',
 )
 
 

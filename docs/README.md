@@ -13,7 +13,8 @@
 | 文档 | 模块（routes） | 接口前缀 | 说明 |
 |------|---------------|----------|------|
 | [auth_api.md](./auth_api.md) | `auth.py` | `/api/auth` | 登录认证、Token 与全局鉴权约定 ⭐ 必读 |
-| [user_api.md](./user_api.md) | `user.py` | `/api` | 用户管理（个人信息、管理员 CRUD、启停用） |
+| [user_api.md](./user_api.md) | `user.py` | `/api` | 用户管理（个人信息、管理员 CRUD、启停用、凭据邮件通知） |
+| [smtp_api.md](./smtp_api.md) | `smtp.py` | `/api/smtp-settings` | SMTP 发信配置管理 + 测试发信（仅 admin；凭据邮件触发配置）🆕 |
 | [cloud_account_api.md](./cloud_account_api.md) | `cloud_account.py` | `/api/cloud-accounts` | 多云账号（AK/SK）管理 |
 | [cloud_tool_api.md](./cloud_tool_api.md) | `cloud_tool.py` | `/api/cloud-tools` | 云工具：地域列表、RAM 用户批量查询、IP 定位与实例查询 |
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
@@ -63,6 +64,15 @@
 | POST | `/api/admin/users/<user_id>/deactivate` | 🔑（admin） | 停用用户 |
 | POST | `/api/admin/users/<user_id>/activate` | 🔑（admin） | 启用用户 |
 | DELETE | `/api/admin/users/<user_id>` | 🔑（admin） | 永久删除用户 |
+
+### smtp（SMTP 发信配置，详见 smtp_api.md）🆕
+| Method | URL | 鉴权 | 说明 |
+|--------|-----|------|------|
+| GET | `/api/smtp-settings` | 🔑（admin） | 分页查询发信配置（可按 is_active 过滤） |
+| POST | `/api/smtp-settings` | 🔑（admin） | 创建发信配置（密码加密存储、不回显） |
+| PUT | `/api/smtp-settings/<setting_id>` | 🔑（admin） | 更新发信配置（空密码 = 未修改） |
+| DELETE | `/api/smtp-settings/<setting_id>` | 🔑（admin） | 硬删除发信配置 |
+| POST | `/api/smtp-settings/<setting_id>/test` | 🔑（admin） | 同步测试发信 |
 
 ### cloud-accounts（云账号管理）
 | Method | URL | 鉴权 | 说明 |

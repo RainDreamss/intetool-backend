@@ -2,6 +2,7 @@
 from typing import Optional
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app import db
 from app.dao.user_dao import UserDAO
 from app.schemas.user_schema import (
     AdminCreateUserRequest,
@@ -11,6 +12,7 @@ from app.schemas.user_schema import (
     AdminUpdateProfileRequest,
     UserResponse
 )
+from app.services.smtp_service import SmtpService
 from app.utils.audit_logger import log_user_action
 from app.exceptions import ConflictError, ResourceNotFoundError
 
@@ -49,8 +51,16 @@ class UserService:
     def create_user(
         operator_id: int,
         user_in: AdminCreateUserRequest
-    ) -> UserResponse:
-        """管理员创建用户 —— 依赖 DB 唯一约束，不提前查重"""
+    ):
+        """管理员创建用户 —— 依赖 DB 唯一约束，不提前查重。
+
+        事务语义：本方法显式控制事务边界（路由已摘掉 @with_transaction）。
+        先 commit 用户行，再 best-effort 发送凭据邮件 —— 邮件必须在用户行
+        落库之后发出（避免回滚后已外发凭据），也不让 SMTP 网络 IO 占着事务。
+        异常路径镜像 with_transaction：先 rollback 再 log + raise。
+
+        返回 (UserResponse, email_notification | None)。
+        """
         try:
             user_dict = UserDAO.create_user(
                 username=user_in.username,
@@ -60,7 +70,9 @@ class UserService:
                 email=user_in.email,
                 descript=user_in.descript
             )
+            db.session.commit()
         except IntegrityError:
+            db.session.rollback()
             log_user_action(
                 action='admin_create_user',
                 operator_id=operator_id,
@@ -69,6 +81,7 @@ class UserService:
             )
             raise ConflictError("Username or email already exists")
         except SQLAlchemyError as e:
+            db.session.rollback()
             log_user_action(
                 action='admin_create_user',
                 operator_id=operator_id,
@@ -83,8 +96,12 @@ class UserService:
             target_type='user',
             target_id=user_dict['id'],
         )
-        print(user_dict)
-        return UserResponse(**user_dict)
+
+        note = None
+        if user_in.notify_email:
+            note = SmtpService.send_credential_email(
+                user_dict, user_in.password, 'account_created')
+        return UserResponse(**user_dict), note
 
     @staticmethod
     def get_user_by_id(user_id: int) -> Optional[UserResponse]:
@@ -199,8 +216,14 @@ class UserService:
     def admin_reset_password(
         operator_id: int,
         user_id: int,
-        new_password: str
-    ) -> UserResponse:
+        new_password: str,
+        notify_email: bool = False
+    ):
+        """管理员重置用户密码。
+
+        事务语义同 create_user：显式 commit 后 best-effort 发凭据邮件，
+        异常路径先 rollback 再 log + raise。返回 (UserResponse, note | None)。
+        """
         if not new_password:
             log_user_action(
                 action='admin_reset_password',
@@ -226,7 +249,9 @@ class UserService:
 
         try:
             UserDAO.update_password(user_id, new_password)
+            db.session.commit()
         except IntegrityError:
+            db.session.rollback()
             log_user_action(
                 action='admin_reset_password',
                 operator_id=operator_id,
@@ -237,6 +262,7 @@ class UserService:
             )
             raise ConflictError("Operation failed due to data conflict")
         except SQLAlchemyError as e:
+            db.session.rollback()
             log_user_action(
                 action='admin_reset_password',
                 operator_id=operator_id,
@@ -253,7 +279,14 @@ class UserService:
             target_type='user',
             target_id=user_id,
         )
-        return UserResponse(**UserDAO._serialize_user(user_obj))
+
+        fresh = UserDAO._serialize_user(
+            UserDAO._get_user_model_by_id(user_id))
+        note = None
+        if notify_email:
+            note = SmtpService.send_credential_email(
+                fresh, new_password, 'password_reset')
+        return UserResponse(**fresh), note
 
     @staticmethod
     def update_own_profile(

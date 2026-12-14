@@ -139,7 +139,8 @@
     "usernick": "李四",
     "role": "user",
     "email": "lisi@example.com",
-    "descript": "新入职运维"
+    "descript": "新入职运维",
+    "notify_email": false
   }
   ```
 
@@ -151,8 +152,29 @@
 | `role` | string | ❌ | `"user"` | 角色 |
 | `email` | string | ❌ | null | 邮箱 |
 | `descript` | string | ❌ | null | 描述 |
+| `notify_email` | bool | ❌ | `false` | 是否把账号与初始密码发送到 `email`；前端勾选控制 |
 
 - **Response**: HTTP **201**，`data` 为创建的用户对象
+
+#### 3.1.1 凭据邮件通知（email_notification）
+
+仅当 `notify_email=true` 时，响应 `data` 追加 additive 字段 `email_notification`（`notify_email=false` 时**不出现该键**）：
+
+```json
+{
+  "email_notification": {
+    "status": "sent"
+  }
+}
+```
+
+| status | 含义 | 附加字段 |
+|--------|------|----------|
+| `sent` | 邮件已成功交给 SMTP 服务器 | — |
+| `skipped` | 未发送（用户无邮箱 / 无启用的 SMTP 配置） | `reason`（中文） |
+| `failed` | 发信失败；**用户创建本身仍然成功** | `reason`（中文） |
+
+发信使用 `docs/smtp_api.md` 中「第一条 is_active=true（id 升序）」的 SMTP 配置。发信失败绝不影响 201 响应。
 
 ### 3.2 修改用户资料
 - **URL**: `/admin/users/<user_id>`
@@ -171,9 +193,10 @@
 - **权限**: 🔑 `admin`
 - **Body**:
   ```json
-  { "new_password": "ResetPass789" }
+  { "new_password": "ResetPass789", "notify_email": false }
   ```
 - **限制**: `new_password` 必填（缺失或显式传 `null` → 400 `Validation_Error`），满足密码强度规则；无需旧密码
+- **说明**: `notify_email=true` 时把新密码发送到该用户邮箱；响应 `data` 追加 `email_notification`（同 3.1.1 的 status 语义），发信失败不影响密码重置成功
 - **Response**: `data` 为更新后的用户对象
 
 ### 3.4 停用用户

@@ -103,6 +103,8 @@ class AdminCreateUserRequest(UserBaseSchema):
     role: str = "user"
     email: Optional[EmailStr] = None
     descript: Optional[str] = None
+    # 是否将凭据发送到用户邮箱，默认关（前端勾选控制）
+    notify_email: bool = False
 
     @field_validator('username')
     def _validate_username(cls, v):
@@ -131,6 +133,8 @@ class AdminCreateUserRequest(UserBaseSchema):
 class AdminResetPasswordRequest(UserBaseSchema):
     """管理员允许更新所有用户的密码"""
     new_password: Optional[str] = None
+    # 是否将新密码发送到用户邮箱，默认关（前端勾选控制）
+    notify_email: bool = False
 
     @field_validator('new_password')
     def _validate_password(cls, v):

@@ -105,18 +105,21 @@ def change_own_password():
 @bp.route('/admin/users', methods=['POST'])
 @require_auth
 @require_role(['admin', 'oper'])
-@with_transaction
 def admin_create_user():
+    # 事务边界由 UserService 显式控制：先 commit 用户行，再 best-effort 发凭据邮件
     data = request.get_json()
     if not data:
         raise ValidationError('Request body is required')
     schema = AdminCreateUserRequest(**data)
     current_user = request.current_user
-    created = UserService.create_user(
+    created, note = UserService.create_user(
         operator_id=current_user['id'],
         user_in=schema
     )
-    return api_response(data=created.model_dump(mode="json"), status=201)
+    data = created.model_dump(mode="json")
+    if note is not None:
+        data['email_notification'] = note
+    return api_response(data=data, status=201)
 
 
 @bp.route('/admin/users/<int:user_id>', methods=['PUT'])
@@ -140,19 +143,23 @@ def admin_update_user(user_id):
 @bp.route('/admin/users/<int:user_id>/password', methods=['PUT'])
 @require_auth
 @require_role(['admin'])
-@with_transaction
 def admin_reset_password(user_id):
+    # 事务边界由 UserService 显式控制：先 commit 新密码，再 best-effort 发凭据邮件
     data = request.get_json()
     if not data:
         raise ValidationError('Request body is required')
     schema = AdminResetPasswordRequest(**data)
     current_user = request.current_user
-    updated = UserService.admin_reset_password(
+    updated, note = UserService.admin_reset_password(
         operator_id=current_user['id'],
         user_id=user_id,
-        new_password=schema.new_password
+        new_password=schema.new_password,
+        notify_email=schema.notify_email
     )
-    return api_response(data=updated.model_dump(mode="json"))
+    data = updated.model_dump(mode="json")
+    if note is not None:
+        data['email_notification'] = note
+    return api_response(data=data)
 
 
 @bp.route('/admin/users/<int:user_id>', methods=['DELETE'])
