@@ -150,7 +150,12 @@ class CloudResourceService:
 
     @classmethod
     def _precheck_provider(cls, account) -> None:
-        """同步前置探测：把可明确诊断的失败在拉数据之前拦截，给可操作的错误文案。"""
+        """同步前置探测：把可明确诊断的失败在拉数据之前拦截，给可操作的错误文案。
+
+        腾讯（tencentcloud）不做前置探测：CID 没有 cloudrc 资源中心开通状态的
+        探测 API。未开通时表现为拉取报错或空结果，由 _consistency_verdict 的
+        expected=None 分支兜底为 failed（fetched=0 即可疑）。
+        """
         if account.cloud_provider == 'aliyun':
             status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)
             if not status:

@@ -4,6 +4,7 @@ CID 适配层入口被 monkeypatch 为构造数据：全链路走真实后台任
 SQLite（任务状态机、delete-and-replace、scope 计数、warning、取消、去重），
 **不触真实云 API**。假规则/资源 ID 一律一眼假占位。
 """
+import json
 import threading
 import time
 
@@ -11,12 +12,13 @@ import pytest
 
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
-from app.models.alarm_rule import AlarmRuleSync
+from app.models.alarm_rule import AlarmRuleResource, AlarmRuleSync
 from app.services import cid_data_service
 from tests.conftest import login
 
 ACCT = 'pytest-aliyun-alarm'   # 避开 en_name='main'（create_app 会对其真实调云）
-ACCT_UNSUPPORTED = 'pytest-tencent-alarm'
+ACCT_UNSUPPORTED = 'pytest-huawei-alarm'
+ACCT_TENCENT = 'pytest-tencent-alarm'
 ACCT_VOLC = 'pytest-volcengine-alarm'
 
 
@@ -36,14 +38,25 @@ def aliyun_account(app):
 
 
 @pytest.fixture()
+def huawei_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Huawei Alarm', en_name=ACCT_UNSUPPORTED,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='huaweicloud', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_UNSUPPORTED
+
+
+@pytest.fixture()
 def tencent_account(app):
     with app.app_context():
         CloudAccountDAO.create_account(
-            cn_name='Pytest Tencent Alarm', en_name=ACCT_UNSUPPORTED,
+            cn_name='Pytest Tencent Alarm', en_name=ACCT_TENCENT,
             ak='fake-ak-not-real', sk='fake-sk-not-real',
             cloud_provider='tencentcloud', allowed_roles=['admin'])
         db.session.commit()
-    return ACCT_UNSUPPORTED
+    return ACCT_TENCENT
 
 
 @pytest.fixture()
@@ -92,15 +105,17 @@ def make_rule(alarm_id, *, namespace='acs_ecs_dashboard', product_category='ecs'
     }
 
 
-def make_assoc(alarm_id, resource_id, scope, namespace='acs_ecs_dashboard'):
+def make_assoc(alarm_id, resource_id, scope, namespace='acs_ecs_dashboard', *,
+               tag_key=None, tag_value=None, instance_group_id=None,
+               object_region=None, policy_regions=None, raw=None):
     return {
         'alarm_id': alarm_id,
         'resource_id': resource_id,       # ALL/PARSE_ERROR 行为 None
         'scope': scope,
         'namespace': namespace,
-        'tag_key': None, 'tag_value': None,
-        'instance_group_id': None, 'object_region': None,
-        'policy_regions': None, 'raw': None,
+        'tag_key': tag_key, 'tag_value': tag_value,
+        'instance_group_id': instance_group_id, 'object_region': object_region,
+        'policy_regions': policy_regions, 'raw': raw,
     }
 
 
@@ -250,6 +265,50 @@ def test_volcengine_sync_scopes_and_global_warning(client, admin_headers,
     assert all(isinstance(i, str) for i in ids)
 
 
+def test_tencentcloud_sync_scopes_and_columns(app, client, admin_headers,
+                                              tencent_account, patched_cid):
+    # 腾讯：INSTANCE + ALL（带策略地域数组）+ TAG 两标签 + GROUP 落库列各就各位
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('1001', namespace='QCE.CVM', product_category=None)],
+        associations=[
+            make_assoc('1001', 'ins-fake1', 'INSTANCE', namespace='QCE.CVM',
+                       object_region='ap-guangzhou',
+                       policy_regions=['ap-guangzhou', 'ap-shanghai']),
+            make_assoc('1001', None, 'ALL', namespace='QCE.CVM',
+                       policy_regions=['ap-guangzhou', 'ap-shanghai'],
+                       raw={'IsDefault': 1}),
+            make_assoc('1001', None, 'TAG', namespace='QCE.CVM',
+                       tag_key='env', tag_value='prod'),
+            make_assoc('1001', None, 'TAG', namespace='QCE.CVM',
+                       tag_key='team', tag_value='ops'),
+            make_assoc('1001', None, 'GROUP', namespace='QCE.CVM',
+                       instance_group_id='group-fake01'),
+        ])
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_TENCENT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['rule_count'] == 1
+    assert sync['assoc_count'] == 5
+    assert sync['scope_counts'] == {'INSTANCE': 1, 'ALL': 1, 'TAG': 2, 'GROUP': 1}
+    assert sync['warning'] is None
+
+    with app.app_context():
+        rows = AlarmRuleResource.query.filter_by(account_en_name=ACCT_TENCENT).all()
+        by_scope = {r.scope: r for r in rows if r.scope != 'TAG'}
+        tags = sorted((r.tag_key, r.tag_value) for r in rows if r.scope == 'TAG')
+        assert by_scope['ALL'].resource_id is None
+        assert by_scope['ALL'].object_region is None
+        assert json.loads(by_scope['ALL'].policy_regions_json) == \
+            ['ap-guangzhou', 'ap-shanghai']
+        assert 'IsDefault' in by_scope['ALL'].raw_json
+        assert by_scope['INSTANCE'].object_region == 'ap-guangzhou'
+        assert json.loads(by_scope['INSTANCE'].policy_regions_json) == \
+            ['ap-guangzhou', 'ap-shanghai']
+        assert by_scope['GROUP'].instance_group_id == 'group-fake01'
+        assert tags == [('env', 'prod'), ('team', 'ops')]
+
+
 def test_sync_failed_on_adapter_error(client, admin_headers, aliyun_account, patched_cid):
     def boom():
         raise RuntimeError('cid said no')
@@ -313,7 +372,7 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
 # 入参与权限
 # ---------------------------------------------------------------------------
 
-def test_sync_unsupported_provider_rejected(client, admin_headers, tencent_account):
+def test_sync_unsupported_provider_rejected(client, admin_headers, huawei_account):
     body = post_sync(client, admin_headers, ACCT_UNSUPPORTED, expect=400)
     assert body['code'] == 'Validation_Error'
     assert 'not yet available' in body['message']

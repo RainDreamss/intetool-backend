@@ -5,9 +5,10 @@
 > （`/api/scans`，规划中）的输入数据。规则数据 per 账号**整替更新**（每次成功
 > 同步覆盖旧数据，不留历史版本；历史计数在同步记录里）。
 >
-> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS）与 **火山引擎（volcengine）**
-> （VolcObserve），均账号级一次拉全，关联展开为本地解析无 N+1；华为/腾讯逐云
-> 交付（未支持的 provider 发起同步返回 400，查询类接口不受影响）。
+> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS）、**火山引擎（volcengine）**
+> （VolcObserve）与 **腾讯云（tencentcloud）**（Monitor）；阿里/火山账号级一次
+> 拉全、关联展开为本地解析无 N+1，腾讯为同步 N+1 展开；华为逐云交付（未支持的
+> provider 发起同步返回 400，查询类接口不受影响）。
 
 ---
 
@@ -32,7 +33,7 @@
 | scope | 含义 | resource_id |
 |-------|------|-------------|
 | `INSTANCE` | 显式绑定到具体资源 | 有值 |
-| `ALL` | 对全部同类资源生效（阿里 Resources/Dimensions 均空；腾讯 IsBindAll） | null |
+| `ALL` | 对全部同类资源生效（阿里 Resources/Dimensions 均空；腾讯 IsBindAll / IsDefault） | null |
 | `TAG` | 标签绑定（腾讯，疑似覆盖） | null |
 | `GROUP` | 实例分组/资源组绑定（腾讯/华为，疑似覆盖） | null |
 | `GLOBAL_DIMENSION` | 火山全局规则展开行（扫描判定忽略） | null |
@@ -69,6 +70,29 @@
 异常（含 400 参数级错误）**吞掉后返回空/部分结果**，后端同样无法区分"账号真没
 规则"与"权限/参数失败"：0 规则时任务仍为 `success` 但带 `warning` 提示。
 资源中心未开通不影响告警规则同步。
+
+### 腾讯云前置条件
+
+建议授予云监控（Monitor）告警策略只读权限。⚠️ 关联展开为**同步 N+1**：逐条
+策略调用 `DescribeBindingPolicyObjectList`（策略数 × 对象分页），策略量大时同步
+耗时明显上升；平台强制展开间隔 **≥0.2 秒**做限流保护（`sleep_seconds` 传更小值
+也按 0.2 执行）。参数级错误（MissingParameter / InvalidParameter）会直接失败，
+其余错误返回已收集部分，0 规则沿用既有 `warning` 兜底。
+
+绑定形态与 scope 映射（CID v2.1.1）：
+
+| 形态 | scope | 说明 |
+|------|-------|------|
+| 直接绑定实例 | `INSTANCE` | 每个绑定对象一行，`object_region` 为对象地域 |
+| 绑定全部（IsBindAll） | `ALL` | 无法枚举实例，按 Namespace + 策略地域数组（`regions`）判定 |
+| 默认策略（IsDefault） | `ALL` | 自动应用于该 Namespace 全部实例，语义等同绑定全部 |
+| 标签绑定（TagInstances） | `TAG` | 每个标签一行，附 `tag_key` / `tag_value`，扫描判 SUSPECTED_COVERED |
+| 实例分组（InstanceGroupId） | `GROUP` | 附 `instance_group_id`，扫描判 SUSPECTED_COVERED |
+| Dimensions 解析失败 | `PARSE_ERROR` | 不参与覆盖判定，进入同步 warning |
+
+> 默认策略（IsDefault）与绑定全部（IsBindAll）统一展开为 `ALL`（CID v2.1.1 已
+> 修复默认策略调绑定对象接口报 MissingParameter 的问题）。`ALL` 判定同时受策略
+> 覆盖地域数组约束：资源地域不在数组内则不视为已覆盖。
 
 ---
 

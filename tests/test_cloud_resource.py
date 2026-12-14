@@ -15,7 +15,8 @@ from app.services import cid_data_service
 from tests.conftest import login
 
 ACCT = 'pytest-aliyun'        # 避开 en_name='main'（create_app 会对其真实调云）
-ACCT_UNSUPPORTED = 'pytest-tencent'
+ACCT_UNSUPPORTED = 'pytest-huawei'
+ACCT_TENCENT = 'pytest-tencent'
 ACCT_VOLC = 'pytest-volcengine'
 
 
@@ -35,14 +36,25 @@ def aliyun_account(app):
 
 
 @pytest.fixture()
+def huawei_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Huawei', en_name=ACCT_UNSUPPORTED,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='huaweicloud', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_UNSUPPORTED
+
+
+@pytest.fixture()
 def tencent_account(app):
     with app.app_context():
         CloudAccountDAO.create_account(
-            cn_name='Pytest Tencent', en_name=ACCT_UNSUPPORTED,
+            cn_name='Pytest Tencent', en_name=ACCT_TENCENT,
             ak='fake-ak-not-real', sk='fake-sk-not-real',
             cloud_provider='tencentcloud', allowed_roles=['admin'])
         db.session.commit()
-    return ACCT_UNSUPPORTED
+    return ACCT_TENCENT
 
 
 @pytest.fixture()
@@ -319,10 +331,53 @@ def test_volcengine_probe_failure_not_blocking(client, admin_headers, volcengine
 
 
 # ---------------------------------------------------------------------------
+# 腾讯云（无前置探测；expected_total 恒 None，概数为本地聚合）
+# ---------------------------------------------------------------------------
+
+def make_tencent_inventory(resource_ids, resource_type='qcs::cvm::instance',
+                           region='ap-guangzhou'):
+    rows = [{
+        'resource_id': rid,
+        'resource_name': f'fake-name-{rid}',
+        'resource_type': resource_type,
+        'region': region,
+        'zone': f'{region}-3',
+        'status_native': None,
+        'created_at_resource': None,
+        'tags': [{'key': 'env', 'value': 'pytest'}],
+        'raw': {'ResourceId': rid, 'Uin': '1000000000fake'},
+    } for rid in resource_ids]
+    return {
+        'by_type': [{'group_name': resource_type, 'count': len(rows)}],
+        'by_region': [{'group_name': region, 'count': len(rows)}],
+        'expected_total': None,        # cloudrc 无服务端计数
+        'rows': rows,
+    }
+
+
+def test_tencentcloud_sync_success_without_overview(client, admin_headers,
+                                                    tencent_account, patched_cid):
+    patched_cid['fetch'] = make_tencent_inventory(['ins-fake0001', 'ins-fake0002'])
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_TENCENT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'       # expected=None 且 fetched>0 → success
+    assert sync['expected_total'] is None
+    assert sync['fetched_total'] == 2
+    assert sync['upserted_count'] == 2
+    assert sync['summary_by_type'] == [{'group_name': 'qcs::cvm::instance', 'count': 2}]
+    assert sync['summary_by_region'] == [{'group_name': 'ap-guangzhou', 'count': 2}]
+
+    listing = client.get(f'/api/resources?account={ACCT_TENCENT}',
+                         headers=admin_headers).get_json()
+    assert listing['data']['pagination']['total'] == 2
+
+
+# ---------------------------------------------------------------------------
 # 入参与权限
 # ---------------------------------------------------------------------------
 
-def test_sync_unsupported_provider_rejected(client, admin_headers, tencent_account):
+def test_sync_unsupported_provider_rejected(client, admin_headers, huawei_account):
     body = post_sync(client, admin_headers, ACCT_UNSUPPORTED, expect=400)
     assert body['code'] == 'Validation_Error'
     assert 'not yet available' in body['message']

@@ -25,10 +25,15 @@ from app.services.cid_data_service import (
     _is_null,
     _normalize_tags,
     _parse_cloud_datetime,
+    _tencentcloud_local_counts,
+    _tencentcloud_normalize_associations,
+    _tencentcloud_normalize_resource,
+    _tencentcloud_normalize_rule,
     _to_bool,
     _volcengine_normalize_associations,
     _volcengine_normalize_rule,
     _volcengine_normalize_resource,
+    fetch_tencentcloud_resource_inventory,
 )
 
 
@@ -408,6 +413,243 @@ class TestVolcengineNormalizeAssociations:
         assert _volcengine_normalize_associations(df) == []
 
 
+class TestTencentcloudNormalizeResource:
+    def test_full_record(self):
+        row = _tencentcloud_normalize_resource({
+            'ResourceId': 'ins-fake001',
+            'ResourceAlias': 'tc-web-01',            # 腾讯无 ResourceName
+            'ResourceType': 'qcs::cvm::instance',
+            'RegionCode': 'ap-guangzhou',
+            'ZoneCode': 'ap-guangzhou-3',
+            'CreateTime': '2026-01-02T03:04:05Z',
+            'Tags': [{'Key': 'env', 'Value': 'prod'}],
+            'Uin': '1000000000fake',
+        })
+        assert row['resource_id'] == 'ins-fake001'
+        assert row['resource_name'] == 'tc-web-01'
+        assert row['resource_type'] == 'qcs::cvm::instance'
+        assert row['region'] == 'ap-guangzhou'
+        assert row['zone'] == 'ap-guangzhou-3'
+        assert row['status_native'] is None
+        assert row['created_at_resource'] == datetime(2026, 1, 2, 3, 4, 5)
+        assert row['tags'] == [{'key': 'env', 'value': 'prod'}]
+        # Uin 只进 raw，不外显
+        assert row['raw']['Uin'] == '1000000000fake'
+        assert 'Uin' not in {k for k in row if k != 'raw'}
+
+    def test_missing_keys_become_none(self):
+        row = _tencentcloud_normalize_resource({'ResourceId': 'ins-fake002'})
+        assert row['resource_name'] is None
+        assert row['resource_type'] is None
+        assert row['region'] is None
+        assert row['zone'] is None
+        assert row['created_at_resource'] is None
+        assert row['tags'] == []
+
+    def test_nan_values_become_none(self):
+        row = _tencentcloud_normalize_resource({
+            'ResourceId': 'ins-fake003', 'ResourceAlias': float('nan'),
+            'Tags': float('nan'),
+        })
+        assert row['resource_name'] is None
+        assert row['tags'] == []
+
+
+class TestTencentcloudLocalCounts:
+    def test_counts_and_desc_order(self):
+        rows = [
+            {'resource_type': 'qcs::cvm::instance'},
+            {'resource_type': 'qcs::cvm::instance'},
+            {'resource_type': 'qcs::vpc::vpc'},
+        ]
+        assert _tencentcloud_local_counts(rows, 'resource_type') == [
+            {'group_name': 'qcs::cvm::instance', 'count': 2},
+            {'group_name': 'qcs::vpc::vpc', 'count': 1},
+        ]
+
+    def test_none_keys_skipped(self):
+        rows = [{'region': 'ap-guangzhou'}, {'region': None}, {}]
+        assert _tencentcloud_local_counts(rows, 'region') == [
+            {'group_name': 'ap-guangzhou', 'count': 1}]
+
+    def test_empty_rows(self):
+        assert _tencentcloud_local_counts([], 'resource_type') == []
+
+    def test_inventory_expected_total_none_and_local_aggregation(self, monkeypatch):
+        # cloudrc 无服务端计数：概数是明细本地聚合，expected_total 恒 None
+        import cloudinstancehandler.tencentcloud.Resource as resource_mod
+
+        class FakeResource:
+            def __init__(self, ak, sk):
+                pass
+
+            async def fetch_instance_info(self, **kwargs):
+                return [
+                    {'ResourceId': 'ins-fake1', 'ResourceType': 'qcs::cvm::instance',
+                     'RegionCode': 'ap-guangzhou'},
+                    {'ResourceId': 'ins-fake2', 'ResourceType': 'qcs::cvm::instance',
+                     'RegionCode': 'ap-shanghai'},
+                    {'ResourceId': 'vpc-fake1', 'ResourceType': 'qcs::vpc::vpc',
+                     'RegionCode': 'ap-guangzhou'},
+                    {'ResourceId': None, 'ResourceType': 'qcs::cvm::instance'},  # 脏行
+                ]
+
+        monkeypatch.setattr(resource_mod, 'Resource', FakeResource)
+        result = fetch_tencentcloud_resource_inventory('fake-ak', 'fake-sk')
+        assert result['expected_total'] is None
+        assert len(result['rows']) == 3
+        assert result['by_type'] == [
+            {'group_name': 'qcs::cvm::instance', 'count': 2},
+            {'group_name': 'qcs::vpc::vpc', 'count': 1},
+        ]
+        assert result['by_region'] == [
+            {'group_name': 'ap-guangzhou', 'count': 2},
+            {'group_name': 'ap-shanghai', 'count': 1},
+        ]
+
+
+class TestTencentcloudNormalizeRule:
+    def test_full_record(self):
+        row = _tencentcloud_normalize_rule({
+            'PolicyId': 12345,
+            'PolicyName': 'fake-cpu-policy',
+            'Namespace': 'QCE.CVM',
+            'MonitorType': 'MT_QCE',
+            'Enable': 1,
+            'Region': ['ap-guangzhou', 'ap-shanghai'],
+            'UseSum': 0,                       # 只进 raw
+        })
+        assert row['alarm_id'] == '12345'
+        assert row['alarm_name'] == 'fake-cpu-policy'
+        assert row['namespace'] == 'QCE.CVM'
+        assert row['product_category'] is None
+        assert row['enabled'] is True
+        assert row['rule_type_raw'] == 'MT_QCE'
+        assert row['regions'] == ['ap-guangzhou', 'ap-shanghai']
+        assert row['raw']['UseSum'] == 0
+
+    def test_float64_policy_id_and_enable(self):
+        # pandas 把 int 列退化为 float64：12345.0 → "12345"，1.0/0.0 → True/False
+        row = _tencentcloud_normalize_rule({'PolicyId': 12345.0, 'Enable': 0.0})
+        assert row['alarm_id'] == '12345'
+        assert row['enabled'] is False
+        assert _tencentcloud_normalize_rule(
+            {'PolicyId': 1.0, 'Enable': 1.0})['enabled'] is True
+
+    def test_region_missing_or_junk_gives_empty_list(self):
+        assert _tencentcloud_normalize_rule({'PolicyId': 1})['regions'] == []
+        assert _tencentcloud_normalize_rule(
+            {'PolicyId': 1, 'Region': float('nan')})['regions'] == []
+
+    def test_region_items_cast_and_drop_nulls(self):
+        row = _tencentcloud_normalize_rule({'PolicyId': 1, 'Region': [123, None, 'ap-guangzhou']})
+        assert row['regions'] == ['123', 'ap-guangzhou']
+
+    def test_missing_id_gives_none(self):
+        assert _tencentcloud_normalize_rule({'PolicyName': 'x'})['alarm_id'] is None
+
+
+class TestTencentcloudNormalizeAssociations:
+    def _df(self, rows):
+        return pd.DataFrame(rows)
+
+    def test_five_scopes_and_dual_region_rename(self):
+        # 大写 Region（策略数组）与小写 region（绑定地域）同表两列，各归各位
+        df = self._df([
+            {'alarm_id': 1001, 'resource_id': 'ins-fake1', 'scope': 'INSTANCE',
+             'Namespace': 'QCE.CVM', 'region': 'ap-guangzhou',
+             'Region': ['ap-guangzhou', 'ap-shanghai']},
+            {'alarm_id': 1001, 'resource_id': None, 'scope': 'ALL',
+             'Namespace': 'QCE.CVM', 'region': None,
+             'Region': ['ap-guangzhou']},
+            {'alarm_id': 1002, 'resource_id': None, 'scope': 'TAG',
+             'Namespace': 'QCE.CVM', 'tag_key': 'env', 'tag_value': 'prod',
+             'region': None, 'Region': ['ap-guangzhou']},
+            {'alarm_id': 1003, 'resource_id': None, 'scope': 'GROUP',
+             'Namespace': 'QCE.CVM', 'instance_group_id': 'group-fake1',
+             'region': None, 'Region': []},
+            {'alarm_id': 1004, 'resource_id': None, 'scope': 'PARSE_ERROR',
+             'Namespace': 'QCE.CVM', 'region': 'ap-shanghai', 'Region': []},
+        ])
+        out = _tencentcloud_normalize_associations(df)
+        by_scope = {r['scope']: r for r in out}
+        assert set(by_scope) == {'INSTANCE', 'ALL', 'TAG', 'GROUP', 'PARSE_ERROR'}
+        assert by_scope['INSTANCE']['resource_id'] == 'ins-fake1'
+        assert by_scope['INSTANCE']['object_region'] == 'ap-guangzhou'
+        assert by_scope['INSTANCE']['policy_regions'] == ['ap-guangzhou', 'ap-shanghai']
+        assert by_scope['ALL']['resource_id'] is None
+        assert by_scope['ALL']['object_region'] is None
+        assert by_scope['ALL']['policy_regions'] == ['ap-guangzhou']
+        assert by_scope['TAG']['tag_key'] == 'env'
+        assert by_scope['TAG']['tag_value'] == 'prod'
+        assert by_scope['GROUP']['instance_group_id'] == 'group-fake1'
+        assert by_scope['PARSE_ERROR']['object_region'] == 'ap-shanghai'
+
+    def test_multi_tag_rows_not_merged(self):
+        # TAG 多标签展开为多行 (alarm_id, None, 'TAG')：三元组去重会误并
+        df = self._df([
+            {'alarm_id': 1002, 'resource_id': None, 'scope': 'TAG',
+             'tag_key': 'env', 'tag_value': 'prod'},
+            {'alarm_id': 1002, 'resource_id': None, 'scope': 'TAG',
+             'tag_key': 'team', 'tag_value': 'ops'},
+        ])
+        out = _tencentcloud_normalize_associations(df)
+        assert len(out) == 2
+        assert {(r['tag_key'], r['tag_value']) for r in out} == \
+            {('env', 'prod'), ('team', 'ops')}
+
+    def test_dedup_exact_same_row(self):
+        df = self._df([
+            {'alarm_id': 1001, 'resource_id': 'ins-fake1', 'scope': 'INSTANCE',
+             'region': 'ap-guangzhou'},
+            {'alarm_id': 1001, 'resource_id': 'ins-fake1', 'scope': 'INSTANCE',
+             'region': 'ap-guangzhou'},
+        ])
+        out = _tencentcloud_normalize_associations(df)
+        assert len(out) == 1
+
+    def test_raw_whitelist_and_nan_exclusion(self):
+        df = self._df([{
+            'alarm_id': 1001, 'resource_id': None, 'scope': 'ALL',
+            'PolicyId': 1001, 'PolicyName': 'fake-policy', 'Namespace': 'QCE.CVM',
+            'IsDefault': 1, 'IsBindAll': 1, 'UseSum': 0,
+            'InstanceGroupName': float('nan'),
+            'UpdateTime': '2026-01-02 03:04:05',
+            'MonitorType': 'MT_QCE', 'Enable': 1.0,
+            'TagInstances': [{'Key': 'env'}],          # 不在白名单
+        }])
+        raw = _tencentcloud_normalize_associations(df)[0]['raw']
+        assert raw['IsDefault'] == 1
+        assert raw['IsBindAll'] == 1
+        assert raw['PolicyName'] == 'fake-policy'
+        assert raw['Enable'] == 1.0
+        assert 'InstanceGroupName' not in raw          # NaN 不进 raw
+        assert 'PolicyId' not in raw
+        assert 'TagInstances' not in raw
+
+    def test_raw_none_when_whitelist_all_empty(self):
+        df = self._df([{'alarm_id': 1, 'resource_id': None, 'scope': 'ALL'}])
+        assert _tencentcloud_normalize_associations(df)[0]['raw'] is None
+
+    def test_missing_scope_maps_parse_error(self):
+        df = self._df([{'alarm_id': 1, 'resource_id': None, 'scope': float('nan')}])
+        assert _tencentcloud_normalize_associations(df)[0]['scope'] == 'PARSE_ERROR'
+
+    def test_rows_without_alarm_id_skipped(self):
+        df = self._df([{'alarm_id': float('nan'), 'resource_id': 'ins-fake1',
+                        'scope': 'INSTANCE'}])
+        assert _tencentcloud_normalize_associations(df) == []
+
+    def test_non_list_region_column_gives_none(self):
+        df = self._df([{'alarm_id': 1, 'resource_id': None, 'scope': 'ALL',
+                        'Region': float('nan')}])
+        assert _tencentcloud_normalize_associations(df)[0]['policy_regions'] is None
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _tencentcloud_normalize_associations(df) == []
+
+
 class TestProviderDispatch:
     def test_resource_inventory_volcengine(self, monkeypatch):
         sentinel = {'by_type': [], 'by_region': [], 'expected_total': None, 'rows': []}
@@ -416,6 +658,13 @@ class TestProviderDispatch:
         assert cid_data_service.fetch_resource_inventory(
             'volcengine', 'fake-ak', 'fake-sk', page_size=100) is sentinel
 
+    def test_resource_inventory_tencentcloud(self, monkeypatch):
+        sentinel = {'by_type': [], 'by_region': [], 'expected_total': None, 'rows': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_tencentcloud_resource_inventory',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_resource_inventory(
+            'tencentcloud', 'fake-ak', 'fake-sk', page_size=100) is sentinel
+
     def test_alarm_data_volcengine(self, monkeypatch):
         sentinel = {'rules': [], 'associations': []}
         monkeypatch.setattr(cid_data_service, 'fetch_volcengine_alarm_data',
@@ -423,6 +672,16 @@ class TestProviderDispatch:
         assert cid_data_service.fetch_alarm_data(
             'volcengine', 'fake-ak', 'fake-sk', page_size=100) is sentinel
 
+    def test_alarm_data_tencentcloud(self, monkeypatch):
+        sentinel = {'rules': [], 'associations': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_tencentcloud_alarm_data',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_alarm_data(
+            'tencentcloud', 'fake-ak', 'fake-sk', page_size=100) is sentinel
+
     def test_unsupported_provider_still_rejected(self):
+        # 华为顺延下期：两个入口仍抛 ValidationError
         with pytest.raises(ValidationError):
-            cid_data_service.fetch_resource_inventory('tencentcloud', 'ak', 'sk')
+            cid_data_service.fetch_resource_inventory('huaweicloud', 'ak', 'sk')
+        with pytest.raises(ValidationError):
+            cid_data_service.fetch_alarm_data('huaweicloud', 'ak', 'sk')

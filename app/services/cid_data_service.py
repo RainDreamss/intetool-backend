@@ -16,11 +16,12 @@
 3. 累积语义的方法（华为 RMS/CES、阿里 CMS、腾讯 Monitor、火山 OBServer）对
    同一客户端对象重复调用会产生重复行——每个任务新建客户端、只调一次。
 
-交付节奏（backup/plan/alarm_scan_implementation.md）：本期实现阿里资源清单，
-火山/华为/腾讯按 Phase 5 逐云补齐；未实现的 provider 抛 ValidationError。
+交付节奏（backup/plan/alarm_scan_implementation.md）：阿里/火山/腾讯已交付，
+华为按 Phase 5 后续批次补齐；未实现的 provider 抛 ValidationError。
 """
 import asyncio
 import math
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -29,10 +30,10 @@ import pandas as pd
 from app.exceptions import ValidationError
 
 # 资源清单已支持的 provider（随 Phase 5 逐云扩展）
-RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine")
+RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud")
 
 # 告警规则同步已支持的 provider（随 Phase 5 逐云扩展）
-ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine")
+ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud")
 
 # 平台统一 scope 枚举（backup/plan/alarm_scan_implementation.md 1.6 节）：
 # INSTANCE=显式绑定资源 / ALL=对全部同类资源生效 / TAG=标签绑定（疑似覆盖）/
@@ -408,17 +409,213 @@ def fetch_volcengine_alarm_data(ak: str, sk: str, *, page_size: int = 100,
 
 
 # ---------------------------------------------------------------------------
-# 华为 / 腾讯（Phase 5 后续批次交付；归一化映射要点已注记）
+# 腾讯云（Resource 全 async；Monitor 规则清单 async + 关联展开 sync N+1）
+# ---------------------------------------------------------------------------
+# Resource（cloudrc，PascalCase）：resource_name 取 ResourceAlias（无 ResourceName）；
+#   region 取 RegionCode、zone 取 ZoneCode；resource_type 形如 qcs::cvm::instance
+#   原样存；Uin 只进 raw。明细为覆盖语义且失败可能返回空/部分——只用返回值。
+#   fetch_resource_counts 是客户端聚合（明细为空时自动先拉全量）——平台不调用，
+#   同步顺序为先拉明细、后在适配层本地聚合，避免明细双拉。
+# Monitor（账号级一次拉全）：策略记录的 Region 字段是**策略覆盖地域数组**；
+#   fetch_alarms_associated_resources 为逐策略同步 N+1 展开。展开表同表存在
+#   大写 Region（策略数组）与小写 region（绑定对象地域）两列——MySQL 列名大小写
+#   不敏感，本层落库前分别映射到 policy_regions / object_region。
+#   IsBindAll 或 IsDefault 为真 → scope='ALL'（CID v2.1.1 已修复默认策略展开）。
+
+def _tencentcloud_normalize_resource(r: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "resource_id": _id_str(r.get("ResourceId")),
+        "resource_name": _clean(r.get("ResourceAlias")),   # 腾讯无 ResourceName
+        "resource_type": _clean(r.get("ResourceType")),    # qcs::cvm::instance 原样
+        "region": _clean(r.get("RegionCode")),
+        "zone": _clean(r.get("ZoneCode")),
+        "status_native": None,                              # 清单无状态字段
+        "created_at_resource": _parse_cloud_datetime(r.get("CreateTime")),
+        "tags": _normalize_tags(r.get("Tags")),             # [{Key,Value}]
+        "raw": r,                                           # Uin/IP 等只进 raw
+    }
+
+
+def _tencentcloud_local_counts(rows: List[Dict[str, Any]],
+                               key: str) -> List[Dict[str, Any]]:
+    """从归一化资源行本地聚合计数（cloudrc 无服务端计数 API）。
+
+    key 取 'resource_type' 或 'region'。group_name 为 None 的行直接跳过：
+    None 分组无法用于展示/校验，且落进 JSON 概览没有意义（与阿里/火山
+    服务端计数可能出现的 null 组不同，这里是我们自己的聚合口径）。
+    按 count 降序；同 count 时按 group_name 升序，保证输出确定。
+    """
+    counter = Counter(row.get(key) for row in rows if row.get(key) is not None)
+    return [
+        {"group_name": str(name), "count": count}
+        for name, count in sorted(counter.items(),
+                                  key=lambda kv: (-kv[1], str(kv[0])))
+    ]
+
+
+def fetch_tencentcloud_resource_inventory(
+    ak: str,
+    sk: str,
+    *,
+    page_size: int = 100,
+    sleep_time: float = 2,
+) -> Dict[str, Any]:
+    """拉取腾讯云资源清单 + 本地聚合概览（一次 event loop、一个客户端对象）。
+
+    ⚠️ cloudrc 无服务端计数 API，CID 的 fetch_resource_counts 是客户端聚合
+    （instance_info 为空时会自动先拉全量明细）——平台不调用它，否则明细双拉。
+    因此 expected_total 恒为 None：概数与 rows 同源，没有独立计数可比，
+    一致性校验退化为「fetched=0 即视为可疑 failed」（cloud_resource_service
+    的 _consistency_verdict expected=None 分支）。未开通 cloudrc 时表现为
+    拉取报错或空结果，同样由该分支兜底。
+
+    Returns:
+        {'by_type': [...], 'by_region': [...], 'expected_total': None,
+         'rows': [归一化资源行]}
+        by_type/by_region 为本地聚合（count 降序）；rows 用的是
+        fetch_instance_info 返回值（铁律 1），resource_id 为空的脏行已剔除。
+        平台不传 max_pages，CID 默认拉全量。
+    """
+    from cloudinstancehandler.tencentcloud.Resource import Resource as TencentResource
+
+    async def _fetch_all():
+        client = TencentResource(ak, sk)
+        return await client.fetch_instance_info(
+            page_size=page_size, sleep_time=sleep_time)
+
+    records = asyncio.run(_fetch_all())
+    rows = [
+        norm for norm in (_tencentcloud_normalize_resource(r) for r in (records or []))
+        if norm["resource_id"]
+    ]
+    return {
+        "by_type": _tencentcloud_local_counts(rows, "resource_type"),
+        "by_region": _tencentcloud_local_counts(rows, "region"),
+        "expected_total": None,
+        "rows": rows,
+    }
+
+
+def _tencentcloud_normalize_rule(r: Dict[str, Any]) -> Dict[str, Any]:
+    regions_raw = r.get("Region")       # 策略覆盖地域数组（缺失/NaN → []）
+    regions = []
+    if isinstance(regions_raw, (list, tuple)):
+        regions = [rid for rid in (_id_str(x) for x in regions_raw) if rid]
+    return {
+        "alarm_id": _id_str(r.get("PolicyId")),      # int 或 float64 均归一去 .0
+        "alarm_name": _clean(r.get("PolicyName")),
+        "namespace": _clean(r.get("Namespace")),     # 如 QCE.CVM
+        "product_category": None,                    # 腾讯无产品类目字段
+        "enabled": _to_bool(r.get("Enable")),        # 数值 0/1（可能 float64）
+        "rule_type_raw": _clean(r.get("MonitorType")),
+        "regions": regions,
+        "raw": r,
+    }
+
+
+# 关联行 raw 白名单：展开表是策略字段副本，按规则表 raw_json 已存全量原则，
+# 这里只保留有排查价值且可 JSON 序列化的标量；NaN 经 _clean 后为 None 被剔除。
+_TENCENT_ASSOC_RAW_KEYS = (
+    "IsBindAll", "IsDefault", "UseSum", "InstanceGroupName",
+    "UpdateTime", "MonitorType", "PolicyName", "Enable",
+)
+
+
+def _tencentcloud_normalize_associations(df) -> List[Dict[str, Any]]:
+    """腾讯 Monitor 展开表 → 平台关联行。
+
+    同表双列坑（模型 docstring 坑 3）：大写 Region 是策略覆盖地域数组 →
+    policy_regions；小写 region 是绑定对象地域 → object_region。两列在 pandas
+    中可共存，但 MySQL 列名大小写不敏感，本层必须分别改名落库。
+
+    scope 直通（CID v2.1.1：INSTANCE/ALL/TAG/GROUP/PARSE_ERROR，IsBindAll 或
+    IsDefault 均展开为 ALL），scope 缺失归 PARSE_ERROR（同阿里先例）。
+    去重键不能用阿里三元组：TAG 策略多标签会展开多行 (alarm_id, None, 'TAG')，
+    必须带上 tag_key/tag_value/instance_group_id/object_region 才能区分。
+    raw 仅收白名单键中经 _clean 后非空者的值（全空 → None），防 NaN 序列化
+    出非法 JSON / 体量膨胀。
+    """
+    if df is None or df.empty:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for row in df.to_dict("records"):
+        alarm_id = _id_str(row.get("alarm_id"))     # CID 已给规范列
+        if alarm_id is None:
+            continue
+        resource_id = _id_str(row.get("resource_id"))
+        scope = _clean(row.get("scope"))
+        scope = str(scope).upper() if scope is not None else SCOPE_PARSE_ERROR
+        tag_key = _clean(row.get("tag_key"))
+        tag_value = _clean(row.get("tag_value"))
+        instance_group_id = _id_str(row.get("instance_group_id"))
+        object_region = _clean(row.get("region"))   # 小写列 = 绑定对象地域
+
+        policy_regions_raw = row.get("Region")      # 大写列 = 策略地域数组
+        policy_regions = None
+        if isinstance(policy_regions_raw, (list, tuple)):
+            policy_regions = [
+                rid for rid in (_id_str(x) for x in policy_regions_raw) if rid]
+
+        raw = {}
+        for k in _TENCENT_ASSOC_RAW_KEYS:
+            v = _clean(row.get(k))
+            if v is not None:
+                raw[k] = v
+
+        key = (alarm_id, resource_id, scope, tag_key, tag_value,
+               instance_group_id, object_region)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "alarm_id": alarm_id,
+            "resource_id": resource_id,
+            "scope": scope,
+            "namespace": _clean(row.get("Namespace")),
+            "tag_key": tag_key,
+            "tag_value": tag_value,
+            "instance_group_id": instance_group_id,
+            "object_region": object_region,
+            "policy_regions": policy_regions,
+            "raw": raw or None,
+        })
+    return out
+
+
+def fetch_tencentcloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
+                                  sleep_time: float = 0) -> Dict[str, Any]:
+    """拉取腾讯云 Monitor 告警策略清单 + 关联展开（账号级一次拉全）。
+
+    规则清单 async；关联展开为**同步 N+1**（逐策略调
+    DescribeBindingPolicyObjectList，策略数 × 对象分页）。service 层默认
+    sleep_seconds=0，这里把展开间隔抬到 ≥0.2 秒防 N+1 限流（启动文建议），
+    显式传更大值则尊重之。基于同一客户端对象的规则清单（新建客户端 + 单次
+    调用，铁律 3），结果取返回值（铁律 1）。参数级错误 CID 会直接 raise，
+    其余错误打印后返回已收集部分（0 规则由 service 层 warning 兜底）。
+    """
+    from cloudinstancehandler.tencentcloud.Monitor import Monitor as TencentMonitor
+
+    client = TencentMonitor(ak, sk)
+    records = asyncio.run(client.fetch_alarm_rules(page_size=page_size))
+    assoc_df = client.fetch_alarms_associated_resources(
+        limit=page_size, sleep_time=max(sleep_time, 0.2))
+
+    rules = [
+        norm for norm in (_tencentcloud_normalize_rule(r) for r in (records or []))
+        if norm["alarm_id"]
+    ]
+    return {"rules": rules, "associations": _tencentcloud_normalize_associations(assoc_df)}
+
+
+# ---------------------------------------------------------------------------
+# 华为（Phase 5 后续批次交付；归一化映射要点已注记）
 # ---------------------------------------------------------------------------
 # 华为 RMS（sync，累积语义）：先 fetch_resources_summary（含 region_id='global'
 #   条目），再逐 provider_type 调 fetch_resources_by_type 以获得按类型进度与
 #   协作式取消；resource_type = f"{provider}.{type}"；provisioning_state →
 #   status_native；cdn.domains 行做 id/name 对调适配（老脚本语义，真实数据验证
 #   方向）；5xx/网络异常会直接 raise，任务层兜底。
-# 腾讯 Resource（async，PascalCase 12 列恒在）：resource_name 取 ResourceAlias
-#   （无 ResourceName）；region 取 RegionCode、zone 取 ZoneCode；Uin 只进 raw。
-#   fetch_resource_counts 是客户端聚合（明细为空会自动先拉全量）——同步顺序为
-#   先明细后本地聚合，避免重复拉取。
 
 def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any]:
     """资源清单统一入口（provider 分发）。"""
@@ -426,6 +623,8 @@ def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[
         return fetch_aliyun_resource_inventory(ak, sk, **kwargs)
     if provider == "volcengine":
         return fetch_volcengine_resource_inventory(ak, sk, **kwargs)
+    if provider == "tencentcloud":
+        return fetch_tencentcloud_resource_inventory(ak, sk, **kwargs)
     raise _unsupported("resource inventory sync", provider)
 
 
@@ -520,4 +719,6 @@ def fetch_alarm_data(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any
         return fetch_aliyun_alarm_data(ak, sk, **kwargs)
     if provider == "volcengine":
         return fetch_volcengine_alarm_data(ak, sk, **kwargs)
+    if provider == "tencentcloud":
+        return fetch_tencentcloud_alarm_data(ak, sk, **kwargs)
     raise _unsupported("alarm rule sync", provider, ALARM_SYNC_SUPPORTED_PROVIDERS)
