@@ -107,9 +107,28 @@
 
 ## 2. 扫描任务详情 / 历史 / 取消
 
-- `GET /api/scans?account=&page=&per_page=` —— 历史列表（分页外壳）
+- `GET /api/scans?account=&status=&page=&per_page=` —— 历史列表（分页外壳）
 - `GET /api/scans/<scan_id>` —— 详情（轮询端点；`phase`: compute/persist）
 - `POST /api/scans/<scan_id>/cancel` —— 协作式取消（admin/oper）
+
+`GET /api/scans` 可选参数 `status`：按任务状态过滤，合法值
+`pending` / `running` / `success` / `failed`；**空串等价于不传**（不过滤），
+非法非空值返回 400 `Validation_Error`。与 `account`、分页参数为 AND 交集。
+
+**任务 `status` 枚举**（扫描任务仅有以下四种取值）：
+
+| status | 含义 |
+|--------|------|
+| `pending` | 已创建，等待后台线程执行 |
+| `running` | 执行中（`phase`: compute/persist） |
+| `success` | 正常结束 |
+| `failed` | 失败结束 |
+
+- 用户取消与任务线程崩溃都归入 `failed`：分别以
+  `error='cancelled by user'`、`error='task thread crashed unexpectedly; see server log'` 区分。
+- **不存在 `partial` 状态**：`partial` 只出现在 `/api/resources` 资产同步任务上；
+  扫描前置条件接受 `success` 或 `partial` 的资产快照（规则同步仍要求 `success`）。
+- 导出口径：仅 `status=success` 的扫描可导出，其余（pending/running/failed）返回 409。
 
 完成后 `stats` 结构（**一律 distinct 资源计数**，口径守恒：
 `total_filtered = covered_instance + covered_all + whitelisted + uncovered + suspected_covered`）：
@@ -218,6 +237,29 @@ finding 行字段：
 - `PUT /api/scan-profiles/<id>` —— 更新 name/config/is_active（admin；config 整体替换）
 - `DELETE /api/scan-profiles/<id>` —— 删除（admin）
 
+### 响应字段（`data.items[]` 每行）
+
+外层为统一分页外壳（`data.items[]` + `data.pagination`），每行结构：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | int | profile ID |
+| `name` | string | 配置名（同 provider + 账号下唯一） |
+| `provider` | string | 云厂商：`aliyun` / `huaweicloud` / `tencentcloud` / `volcengine` |
+| `account_en_name` | string \| null | 关联账号；`null` = 云级默认 profile |
+| `config` | object | 过滤配置，子字段见下方「config 结构」（即 `ScanProfileConfig`） |
+| `is_active` | bool | 是否启用（自动解析只取 active 且未被禁用） |
+| `created_by` | int \| null | 创建人用户 ID |
+| `created_at` | string \| null | UTC ISO 8601（带 `+00:00` 偏移） |
+| `updated_at` | string \| null | UTC ISO 8601（带 `+00:00` 偏移） |
+
+`config` 子字段（`ScanProfileConfig`）：`resource_type_mode`（`exclude` / `include`）、
+`resource_types`、`regions_excluded`、`tag_substrings_excluded`、`status_excluded`、
+`resource_ids_excluded`、`resource_ids_treated_as_monitored`（支持 `fnmatch` 通配，
+如 `ark-auto-*`）、`name_prefixes_excluded`、`types_covered_by_global_rules`、
+`require_rule_enabled`（bool）、`show_limit_per_type`（int，1-500）；各字段类型与
+默认值见下方 config 结构表。
+
 ### 创建请求
 
 ```json
@@ -277,6 +319,12 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 
 `resource_type_pattern` 用 SQL LIKE 通配（`%` 任意串、`_` 单字符）。
 **映射宁缺勿错**：缺失只导致多报 UNCOVERED（可补），错误映射会漏报。
+
+### 更新（PUT）
+
+可更新字段仅 `namespace` / `resource_type_pattern` / `note`（均为可选）。
+**`provider` 创建后不可修改**：请求体中即使携带 `provider` 也会被忽略
+（请求体按 Pydantic 默认的多余字段忽略语义处理，不报错）。
 
 ---
 
