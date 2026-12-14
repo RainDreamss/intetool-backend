@@ -59,7 +59,8 @@ def start_scan():
 def list_scans():
     query = ScanListQuery(**request.args)
     items, total = AlarmScanService.list_scans(
-        account_en_name=query.account, page=query.page, per_page=query.per_page)
+        account_en_name=query.account, page=query.page, per_page=query.per_page,
+        status=query.status)
     return api_response_pagination(items=items, total=total,
                                    page=query.page, per_page=query.per_page)
 

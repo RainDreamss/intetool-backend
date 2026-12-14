@@ -472,9 +472,11 @@ class AlarmScanService:
     # ------------------------------------------------------------------
     @classmethod
     def list_scans(cls, account_en_name: Optional[str], page: int,
-                   per_page: int) -> Tuple[List[ScanResponse], int]:
+                   per_page: int, status: Optional[str] = None
+                   ) -> Tuple[List[ScanResponse], int]:
         scans, total = ScanDAO.list_scans(account_en_name=account_en_name,
-                                          page=page, per_page=per_page)
+                                          page=page, per_page=per_page,
+                                          status=status)
         return [ScanResponse(**ScanDAO.serialize(s)) for s in scans], total
 
     @classmethod

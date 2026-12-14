@@ -11,6 +11,7 @@ import pytest
 
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
+from app.models.alarm_rule import AlarmRuleSync
 from app.services import cid_data_service
 from tests.conftest import login
 
@@ -306,3 +307,52 @@ def test_endpoints_require_auth(client):
     assert client.post('/api/alarm-rules/sync', json={'account': 'x'}).status_code == 401
     assert client.get('/api/alarm-rules/syncs').status_code == 401
     assert client.get('/api/alarm-rules?account=x').status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# 同步历史 status 过滤
+# ---------------------------------------------------------------------------
+
+def seed_syncs(app, specs):
+    """直接播种不同 status 的同步行（不必真跑同步任务）。"""
+    with app.app_context():
+        for account, status in specs:
+            db.session.add(AlarmRuleSync(account_en_name=account,
+                                         provider='aliyun', status=status))
+        db.session.commit()
+
+
+def test_list_syncs_status_filter(app, client, admin_headers, aliyun_account):
+    other = 'pytest-other-alarm-sync'
+    seed_syncs(app, [(ACCT, 'success'), (ACCT, 'failed'),
+                     (ACCT, 'pending'), (other, 'success')])
+
+    url = '/api/alarm-rules/syncs'
+    # 不传 status：纯增量，行为与现状一致
+    all_rows = client.get(f'{url}?account={ACCT}',
+                          headers=admin_headers).get_json()['data']
+    assert all_rows['pagination']['total'] == 3
+
+    # 空串等价于不传（不过滤）
+    empty = client.get(f'{url}?account={ACCT}&status=',
+                       headers=admin_headers).get_json()['data']
+    assert empty['pagination']['total'] == 3
+
+    # 单值过滤：只返回 success 行
+    success = client.get(f'{url}?status=success',
+                         headers=admin_headers).get_json()['data']
+    assert success['pagination']['total'] == 2
+    assert {row['status'] for row in success['items']} == {'success'}
+
+    # 与 account 组合为 AND 交集
+    combined = client.get(f'{url}?account={ACCT}&status=failed',
+                          headers=admin_headers).get_json()['data']
+    assert combined['pagination']['total'] == 1
+    assert combined['items'][0]['account_en_name'] == ACCT
+    assert combined['items'][0]['status'] == 'failed'
+
+    # 非法非空值 → Pydantic 400 Validation_Error（英文 data.errors）
+    bad = client.get(f'{url}?status=bogus', headers=admin_headers)
+    assert bad.status_code == 400
+    assert bad.get_json()['code'] == 'Validation_Error'
+    assert bad.get_json()['data']['errors'][0]['field'] == 'status'

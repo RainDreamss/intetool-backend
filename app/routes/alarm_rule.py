@@ -41,7 +41,8 @@ def start_sync():
 def list_syncs():
     query = AlarmSyncListQuery(**request.args)
     items, total = AlarmRuleService.list_syncs(
-        account_en_name=query.account, page=query.page, per_page=query.per_page)
+        account_en_name=query.account, page=query.page, per_page=query.per_page,
+        status=query.status)
     return api_response_pagination(items=items, total=total,
                                    page=query.page, per_page=query.per_page)
 

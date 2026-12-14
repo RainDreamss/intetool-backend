@@ -221,6 +221,13 @@ class ScanShieldResponse(BaseModel):
 
 class ScanListQuery(PaginationQuery):
     account: Optional[str] = Field(default=None, max_length=100)
+    status: Optional[Literal['pending', 'running', 'success', 'failed']] = None
+
+    @field_validator('status', mode='before')
+    @classmethod
+    def _empty_status_as_none(cls, value):
+        # 前端清空筛选框会提交空串；等价于不传（不过滤），避免误 400
+        return None if value == '' else value
 
 
 class FindingListQuery(PaginationQuery):

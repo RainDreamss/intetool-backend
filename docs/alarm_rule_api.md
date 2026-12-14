@@ -108,9 +108,10 @@
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `account` | string | ❌ | 按账号过滤 |
+| `status` | string | ❌ | 按任务状态过滤：`pending` / `running` / `success` / `failed`；**空串等价于不传**（不过滤），非法值返回 400 `Validation_Error` |
 | `page` / `per_page` | int | ❌ | 分页（默认 1 / 20，per_page ≤ 100） |
 
-响应为统一分页外壳，`data.items` 元素结构同第 1 节。
+多个过滤参数为 AND 交集。响应为统一分页外壳，`data.items` 元素结构同第 1 节。
 
 ---
 

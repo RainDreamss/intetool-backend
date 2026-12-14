@@ -191,9 +191,11 @@ class AlarmRuleService:
     # ------------------------------------------------------------------
     @classmethod
     def list_syncs(cls, account_en_name: Optional[str], page: int,
-                   per_page: int) -> Tuple[List[AlarmRuleSyncResponse], int]:
+                   per_page: int, status: Optional[str] = None
+                   ) -> Tuple[List[AlarmRuleSyncResponse], int]:
         syncs, total = AlarmRuleSyncDAO.list_syncs(account_en_name=account_en_name,
-                                                   page=page, per_page=per_page)
+                                                   page=page, per_page=per_page,
+                                                   status=status)
         return [AlarmRuleSyncResponse(**AlarmRuleSyncDAO.serialize(s)) for s in syncs], total
 
     @classmethod

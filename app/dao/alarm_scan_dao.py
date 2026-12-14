@@ -409,10 +409,13 @@ class ScanDAO:
 
     @staticmethod
     def list_scans(account_en_name: Optional[str] = None,
-                   page: int = 1, per_page: int = 20) -> Tuple[List[Scan], int]:
+                   page: int = 1, per_page: int = 20,
+                   status: Optional[str] = None) -> Tuple[List[Scan], int]:
         query = Scan.query
         if account_en_name:
             query = query.filter_by(account_en_name=account_en_name)
+        if status:
+            query = query.filter_by(status=status)
         query = query.order_by(Scan.id.desc())
         total = query.count()
         items = query.paginate(page=page, per_page=per_page, error_out=False).items

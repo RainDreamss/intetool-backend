@@ -1,8 +1,8 @@
 # app/schemas/alarm_rule_schema.py
 """告警规则模块（/api/alarm-rules）请求/响应契约。"""
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.common_schema import OptionalUTCDatetime, PaginationQuery
 
@@ -19,6 +19,13 @@ class AlarmSyncStartRequest(BaseModel):
 class AlarmSyncListQuery(PaginationQuery):
     """GET /api/alarm-rules/syncs 查询参数。"""
     account: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    status: Optional[Literal['pending', 'running', 'success', 'failed']] = None
+
+    @field_validator('status', mode='before')
+    @classmethod
+    def _empty_status_as_none(cls, value):
+        # 前端清空筛选框会提交空串；等价于不传（不过滤），避免误 400
+        return None if value == '' else value
 
 
 class AlarmRuleListQuery(PaginationQuery):
