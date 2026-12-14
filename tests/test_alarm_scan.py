@@ -643,6 +643,36 @@ def test_like_pattern_to_fnmatch():
     assert _like_pattern_to_fnmatch('qcs::cvm::instance') == 'qcs::cvm::instance'
 
 
+def test_evaluate_ignores_global_dimension_rows():
+    """GLOBAL_DIMENSION（火山全局规则）行即使带 namespace 也不参与覆盖判定。"""
+    from app.services.alarm_scan_service import AlarmScanService
+    candidates = [
+        {'resource_id': 'i-g1', 'resource_name': None, 'resource_type': ECS,
+         'region': 'cn-beijing'},
+        {'resource_id': 'i-g2', 'resource_name': None, 'resource_type': ECS,
+         'region': 'cn-beijing'},
+    ]
+    global_row = {'alarm_id': 'a-global', 'scope': 'GLOBAL_DIMENSION',
+                  'namespace': NS_ECS, 'policy_regions': None,
+                  'tag_key': None, 'tag_value': None, 'instance_group_id': None}
+    ns_map = [(NS_ECS, 'ACS::ECS::%')]
+
+    out = AlarmScanService._evaluate_candidates(candidates, [global_row], ns_map, {})
+    assert out['covered_all'] == 0
+    assert out['suspected'] == []
+    assert sorted(f['resource_id'] for f in out['uncovered']) == ['i-g1', 'i-g2']
+
+    # 混入 TAG 行时仍按 TAG 判疑似覆盖，GLOBAL_DIMENSION 不吞掉/误判
+    tag_row = {'alarm_id': 'a-tag', 'scope': 'TAG', 'namespace': NS_ECS,
+               'policy_regions': None, 'tag_key': 'env', 'tag_value': 'prod',
+               'instance_group_id': None}
+    out2 = AlarmScanService._evaluate_candidates(
+        candidates, [global_row, tag_row], ns_map, {})
+    assert out2['covered_all'] == 0
+    assert out2['uncovered'] == []
+    assert len(out2['suspected']) == 2
+
+
 def test_evaluate_whitelist_precedes_all_coverage():
     """判定顺序：白名单 → ALL → TAG/GROUP → UNCOVERED（白名单优先，统计确定）。"""
     from app.services.alarm_scan_service import AlarmScanService

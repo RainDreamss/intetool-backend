@@ -17,6 +17,7 @@ from tests.conftest import login
 
 ACCT = 'pytest-aliyun-alarm'   # 避开 en_name='main'（create_app 会对其真实调云）
 ACCT_UNSUPPORTED = 'pytest-tencent-alarm'
+ACCT_VOLC = 'pytest-volcengine-alarm'
 
 
 # ---------------------------------------------------------------------------
@@ -46,6 +47,17 @@ def tencent_account(app):
 
 
 @pytest.fixture()
+def volcengine_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Volcengine Alarm', en_name=ACCT_VOLC,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='volcengine', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_VOLC
+
+
+@pytest.fixture()
 def oper_headers(client, make_user):
     creds = make_user('pytest_oper_alarm', role='oper')
     token = login(client, creds['username'], creds['password'])
@@ -58,7 +70,6 @@ def patched_cid(monkeypatch):
     state = {'fetch': None}
 
     def fake_fetch(provider, ak, sk, **kwargs):
-        assert provider == 'aliyun'
         assert state['fetch'] is not None, "test forgot to set state['fetch']"
         result = state['fetch']
         return result() if callable(result) else result
@@ -210,6 +221,33 @@ def test_parse_error_rows_produce_warning(client, admin_headers, aliyun_account,
     assert sync['status'] == 'success'
     assert sync['scope_counts'] == {'INSTANCE': 1, 'PARSE_ERROR': 1}
     assert 'PARSE_ERROR' in sync['warning']
+
+
+def test_volcengine_sync_scopes_and_global_warning(client, admin_headers,
+                                                   volcengine_account, patched_cid):
+    # 火山：规则 ID 用 int；无绑定资源的规则展开行 → GLOBAL_DIMENSION（非 ALL）
+    patched_cid['fetch'] = make_alarm_data(
+        rules=[make_rule('1001', namespace='VCM_ECS'),
+               make_rule('1002', namespace='VCM_ECS', enabled=False)],
+        associations=[
+            make_assoc('1001', 'i-fakevolc1', 'INSTANCE', namespace='VCM_ECS'),
+            make_assoc('1002', None, 'GLOBAL_DIMENSION', namespace='VCM_ECS'),
+        ])
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['rule_count'] == 2
+    assert sync['assoc_count'] == 2
+    assert sync['scope_counts'] == {'INSTANCE': 1, 'GLOBAL_DIMENSION': 1}
+    assert 'GLOBAL_DIMENSION' in sync['warning']
+    assert 'types_covered_by_global_rules' in sync['warning']
+
+    listing = client.get(f'/api/alarm-rules?account={ACCT_VOLC}',
+                         headers=admin_headers).get_json()
+    ids = [r['alarm_id'] for r in listing['data']['items']]
+    assert sorted(ids) == ['1001', '1002']
+    assert all(isinstance(i, str) for i in ids)
 
 
 def test_sync_failed_on_adapter_error(client, admin_headers, aliyun_account, patched_cid):

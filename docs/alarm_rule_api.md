@@ -5,9 +5,9 @@
 > （`/api/scans`，规划中）的输入数据。规则数据 per 账号**整替更新**（每次成功
 > 同步覆盖旧数据，不留历史版本；历史计数在同步记录里）。
 >
-> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS，账号级一次拉全，关联展开为
-> 本地解析无 N+1）；火山/华为/腾讯逐云交付（未支持的 provider 发起同步返回
-> 400，查询类接口不受影响）。
+> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS）与 **火山引擎（volcengine）**
+> （VolcObserve），均账号级一次拉全，关联展开为本地解析无 N+1；华为/腾讯逐云
+> 交付（未支持的 provider 发起同步返回 400，查询类接口不受影响）。
 
 ---
 
@@ -41,6 +41,12 @@
 同步任务的 `scope_counts` 字段给出各 scope 行数分布，前端可用于健康提示
 （如 PARSE_ERROR > 0 时提醒人工核查）。
 
+`GLOBAL_DIMENSION` 对应火山全局规则：规则无绑定资源，展开行 `resource_id`
+为 null。这类规则**不参与覆盖判定**，其覆盖的资源类型应在扫描 profile 的
+`types_covered_by_global_rules` 中显式配置，否则相应资源仍可能报 UNCOVERED。
+`scope_counts` 中出现该 scope 时，同步任务 `warning` 会提示配置
+`types_covered_by_global_rules`。
+
 ### 模块错误码
 
 | HTTP 状态 | `code` | 触发场景 |
@@ -56,6 +62,13 @@
 子用户建议授权 `AliyunCloudMonitorReadOnlyAccess`。⚠️ CMS 对权限类错误
 **静默返回空结果**（云 API 行为），后端无法区分"账号真没规则"与"权限不足"：
 0 规则时任务仍为 `success` 但带 `warning` 提示，前端应展示并引导排查授权。
+
+### 火山引擎前置条件
+
+建议授予 VolcObserve（可观测平台）规则只读权限。⚠️ 火山 OBServer 客户端对
+异常（含 400 参数级错误）**吞掉后返回空/部分结果**，后端同样无法区分"账号真没
+规则"与"权限/参数失败"：0 规则时任务仍为 `success` 但带 `warning` 提示。
+资源中心未开通不影响告警规则同步。
 
 ---
 

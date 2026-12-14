@@ -13,6 +13,8 @@ from datetime import datetime
 import pandas as pd
 import pytest
 
+from app.exceptions import ValidationError
+from app.services import cid_data_service
 from app.services.cid_data_service import (
     _aliyun_normalize_associations,
     _aliyun_normalize_rule,
@@ -24,6 +26,9 @@ from app.services.cid_data_service import (
     _normalize_tags,
     _parse_cloud_datetime,
     _to_bool,
+    _volcengine_normalize_associations,
+    _volcengine_normalize_rule,
+    _volcengine_normalize_resource,
 )
 
 
@@ -261,3 +266,163 @@ class TestAliyunNormalizeAssociations:
     @pytest.mark.parametrize("df", [None, pd.DataFrame()])
     def test_empty(self, df):
         assert _aliyun_normalize_associations(df) == []
+
+
+class TestVolcengineNormalizeResource:
+    def test_full_record(self):
+        row = _volcengine_normalize_resource({
+            'resource_id': 'i-fakevolc01',
+            'resource_name': 'volc-web-01',
+            'service': 'ecs',
+            'resource_type': 'Instance',
+            'region': 'cn-beijing',
+            'create_time': '2026-01-02T03:04:05Z',
+            'tags': [{'key': 'env', 'value': 'prod'}],
+            'account_id': '2100000000fake',
+            'private_ip_address': '192.0.2.10',
+        })
+        assert row['resource_id'] == 'i-fakevolc01'
+        assert row['resource_name'] == 'volc-web-01'
+        assert row['resource_type'] == 'ecs.Instance'       # service.resource_type
+        assert row['region'] == 'cn-beijing'
+        assert row['zone'] is None
+        assert row['status_native'] is None
+        assert row['created_at_resource'] == datetime(2026, 1, 2, 3, 4, 5)
+        assert row['tags'] == [{'key': 'env', 'value': 'prod'}]
+        # account_id / IP 等只进 raw，不外显
+        assert row['raw']['account_id'] == '2100000000fake'
+        assert 'account_id' not in {k for k in row if k != 'raw'}
+
+    def test_service_missing_falls_back_to_bare_type(self):
+        row = _volcengine_normalize_resource({'resource_id': 'r1', 'resource_type': 'Instance'})
+        assert row['resource_type'] == 'Instance'
+
+    def test_both_service_and_type_missing_gives_none(self):
+        row = _volcengine_normalize_resource({'resource_id': 'r1'})
+        assert row['resource_type'] is None
+        assert row['region'] is None
+        assert row['created_at_resource'] is None
+        assert row['tags'] == []
+
+    def test_nan_values_become_none(self):
+        row = _volcengine_normalize_resource({
+            'resource_id': 'r1', 'resource_name': float('nan'),
+            'service': float('nan'), 'resource_type': 'Instance',
+            'tags': float('nan'),
+        })
+        assert row['resource_name'] is None
+        assert row['resource_type'] == 'Instance'
+        assert row['tags'] == []
+
+
+class TestVolcengineNormalizeRule:
+    def test_full_record(self):
+        row = _volcengine_normalize_rule({
+            'id': 12345,
+            'rule_name': 'fake-cpu-rule',
+            'namespace': 'VCM_ECS',
+            'enable_state': 'Enabled',
+            'rule_type': 'STATIC',
+            'regions': ['cn-beijing', 'cn-shanghai'],
+            'original_dimensions': {'ResourceID': ['i-fake1']},   # 只进 raw
+        })
+        assert row['alarm_id'] == '12345'          # int id → str
+        assert row['alarm_name'] == 'fake-cpu-rule'
+        assert row['namespace'] == 'VCM_ECS'
+        assert row['product_category'] is None
+        assert row['enabled'] is True
+        assert row['rule_type_raw'] == 'STATIC'
+        assert row['regions'] == ['cn-beijing', 'cn-shanghai']
+        assert row['raw']['original_dimensions'] == {'ResourceID': ['i-fake1']}
+
+    @pytest.mark.parametrize("state,expected", [
+        ('Enabled', True), ('Disabled', False), (True, True), (False, False),
+        ('unknown-state', None), (None, None),
+    ])
+    def test_enable_state_forms(self, state, expected):
+        row = _volcengine_normalize_rule({'id': 1, 'enable_state': state})
+        assert row['enabled'] is expected
+
+    def test_regions_cast_and_drop_nulls(self):
+        row = _volcengine_normalize_rule({'id': 1, 'regions': [123, None, 'cn-beijing']})
+        assert row['regions'] == ['123', 'cn-beijing']
+
+    def test_regions_missing_or_junk_gives_empty_list(self):
+        assert _volcengine_normalize_rule({'id': 1})['regions'] == []
+        assert _volcengine_normalize_rule({'id': 1, 'regions': float('nan')})['regions'] == []
+
+    def test_missing_id_gives_none(self):
+        row = _volcengine_normalize_rule({'rule_name': 'x'})
+        assert row['alarm_id'] is None
+
+
+class TestVolcengineNormalizeAssociations:
+    def _df(self, rows):
+        return pd.DataFrame(rows)
+
+    def test_resource_id_non_null_maps_instance(self):
+        df = self._df([{'id': 1001, 'resource_id': 'i-fake1', 'namespace': 'VCM_ECS'}])
+        out = _volcengine_normalize_associations(df)
+        assert len(out) == 1
+        assert out[0]['alarm_id'] == '1001'
+        assert out[0]['resource_id'] == 'i-fake1'
+        assert out[0]['scope'] == 'INSTANCE'
+        assert out[0]['namespace'] == 'VCM_ECS'
+        assert out[0]['raw'] is None
+
+    def test_nan_resource_id_maps_global_dimension(self):
+        df = self._df([{'id': 1001, 'resource_id': float('nan'), 'namespace': 'VCM_ECS'}])
+        out = _volcengine_normalize_associations(df)
+        assert out[0]['scope'] == 'GLOBAL_DIMENSION'
+        assert out[0]['resource_id'] is None
+
+    def test_dedup_same_triple(self):
+        df = self._df([
+            {'id': 1, 'resource_id': 'i-fake1', 'namespace': 'ns'},
+            {'id': 1, 'resource_id': 'i-fake1', 'namespace': 'ns'},
+        ])
+        assert len(_volcengine_normalize_associations(df)) == 1
+
+    def test_alarm_id_column_takes_precedence_over_id(self):
+        df = self._df([{'alarm_id': 'rule-999', 'id': 1001, 'resource_id': 'i-fake1'}])
+        out = _volcengine_normalize_associations(df)
+        assert out[0]['alarm_id'] == 'rule-999'
+
+    def test_nan_alarm_id_falls_back_to_id(self):
+        df = self._df([{'alarm_id': float('nan'), 'id': 1001, 'resource_id': 'i-fake1'}])
+        assert _volcengine_normalize_associations(df)[0]['alarm_id'] == '1001'
+
+    def test_rows_without_any_alarm_id_skipped(self):
+        df = self._df([{'alarm_id': float('nan'), 'id': float('nan'),
+                        'resource_id': 'i-fake1'}])
+        assert _volcengine_normalize_associations(df) == []
+
+    def test_numeric_ids_cast_to_str(self):
+        df = self._df([{'id': 123.0, 'resource_id': 456.0}])
+        out = _volcengine_normalize_associations(df)
+        assert out[0]['alarm_id'] == '123'      # float64 退化不得产出 "123.0"
+        assert out[0]['resource_id'] == '456'
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _volcengine_normalize_associations(df) == []
+
+
+class TestProviderDispatch:
+    def test_resource_inventory_volcengine(self, monkeypatch):
+        sentinel = {'by_type': [], 'by_region': [], 'expected_total': None, 'rows': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_volcengine_resource_inventory',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_resource_inventory(
+            'volcengine', 'fake-ak', 'fake-sk', page_size=100) is sentinel
+
+    def test_alarm_data_volcengine(self, monkeypatch):
+        sentinel = {'rules': [], 'associations': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_volcengine_alarm_data',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_alarm_data(
+            'volcengine', 'fake-ak', 'fake-sk', page_size=100) is sentinel
+
+    def test_unsupported_provider_still_rejected(self):
+        with pytest.raises(ValidationError):
+            cid_data_service.fetch_resource_inventory('tencentcloud', 'ak', 'sk')

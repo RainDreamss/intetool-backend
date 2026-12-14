@@ -143,6 +143,13 @@ class AlarmRuleService:
                     f"{parse_errors} association row(s) failed to parse "
                     f"(scope={cid_data_service.SCOPE_PARSE_ERROR}); they are excluded "
                     f"from coverage judgement, inspect the source rules manually")
+            global_dimension = scope_counts.get(cid_data_service.SCOPE_GLOBAL_DIMENSION, 0)
+            if global_dimension:
+                warnings.append(
+                    f"{global_dimension} association row(s) are global-dimension rules "
+                    f"(scope={cid_data_service.SCOPE_GLOBAL_DIMENSION}); they are excluded "
+                    f"from coverage judgement — configure profile types_covered_by_global_rules "
+                    f"for the resource types they cover")
             cls._finish(sync, 'success', warning='; '.join(warnings) or None)
             logger.info(
                 "alarm rule sync #%s finished: rules=%s assocs=%s scopes=%s",

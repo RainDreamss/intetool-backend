@@ -15,6 +15,8 @@ from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
 from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
+from cloudinstancehandler.volcengine.Resource import Resource as VolcResource
+from cloudinstancehandler.volcengine.VolcObserve import OBServer as VolcOBServer
 from cloudinstancehandler.volcengine.VPC import BandwidthPackage as VolcBWP
 
 
@@ -68,3 +70,17 @@ def test_aliyun_cms_kwargs():
     # region_id 仅决定 endpoint）+ 关联展开（sync 纯本地，无参数）
     _bind(AliyunCMS.fetch_alarm_rules, page_size=100, region_id="cn-hangzhou", sleep_time=0)
     _bind(AliyunCMS.fetch_alarms_associated_resources)
+
+
+def test_volcengine_resource_center_kwargs():
+    # cid_data_service：火山资源中心前置探测 + 概览计数 + 全量明细（不传 max_pages）
+    _bind(VolcResource.fetch_service_status)
+    _bind(VolcResource.fetch_resource_counts, group_by_key="ResourceType")
+    _bind(VolcResource.fetch_resource_counts, group_by_key="Region")
+    _bind(VolcResource.fetch_instance_info, page_size=100, sleep_time=2)
+
+
+def test_volcengine_observe_kwargs():
+    # cid_data_service.fetch_volcengine_alarm_data：规则清单 + 关联展开（sync 纯本地）
+    _bind(VolcOBServer.fetch_alarm_rules, page_size=100, region_id="cn-beijing")
+    _bind(VolcOBServer.fetch_alarms_associated_resources)

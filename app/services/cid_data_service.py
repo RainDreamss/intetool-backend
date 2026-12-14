@@ -29,10 +29,10 @@ import pandas as pd
 from app.exceptions import ValidationError
 
 # 资源清单已支持的 provider（随 Phase 5 逐云扩展）
-RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun",)
+RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine")
 
 # 告警规则同步已支持的 provider（随 Phase 5 逐云扩展）
-ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun",)
+ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine")
 
 # 平台统一 scope 枚举（backup/plan/alarm_scan_implementation.md 1.6 节）：
 # INSTANCE=显式绑定资源 / ALL=对全部同类资源生效 / TAG=标签绑定（疑似覆盖）/
@@ -248,13 +248,168 @@ def fetch_aliyun_resource_inventory(
 
 
 # ---------------------------------------------------------------------------
-# 火山 / 华为 / 腾讯（Phase 5 逐云交付；归一化映射要点已注记，实现时对照
-# CID v2.1.0 契约调研报告补全）
+# 火山引擎（Resource 全 async；OBServer 规则清单 async + 关联展开 sync）
 # ---------------------------------------------------------------------------
-# 火山 Resource（async，SDK snake_case 13 列恒在）：resource_id/resource_name 直取；
-#   resource_type = f"{service}.{resource_type}"；region 直取；create_time 解析。
-#   明细为覆盖语义且失败保留旧快照——只用返回值；OBServer 吞一切异常，
-#   规则同步必须行数校验兜底。
+# Resource（SDK snake_case 13 列恒在）：resource_id/resource_name 直取；
+#   resource_type = f"{service}.{resource_type}"；region 直取；清单无 zone 字段。
+#   明细为覆盖语义且失败保留旧快照——只用返回值；平台调用不传 max_pages（拉全量）。
+# OBServer 吞一切异常（含 400）打印后 break，0 规则由 service 层 warning 兜底；
+#   展开表无 alarm_id 规范列（规则 ID 在原生 id 列），本层负责映射。
+
+def volcengine_resource_center_status(ak: str, sk: str) -> Dict[str, Any]:
+    """探测火山引擎资源中心开通状态。返回 {'service_status': 'Enabled'|'Disabled',
+    'init_status': 'Pending'|...}；调用失败为 {}（CID 容错语义）。
+
+    ⚠️ 与阿里不同：init_status='Pending' 期间清单查询已可用，不阻塞同步。
+    """
+    from cloudinstancehandler.volcengine.Resource import Resource as VolcResource
+
+    client = VolcResource(ak, sk)
+    return asyncio.run(client.fetch_service_status()) or {}
+
+
+def _volcengine_normalize_resource(r: Dict[str, Any]) -> Dict[str, Any]:
+    service = _clean(r.get("service"))
+    raw_type = _clean(r.get("resource_type"))
+    if service is not None:
+        resource_type = f"{service}.{raw_type}" if raw_type is not None else service
+    else:
+        resource_type = raw_type          # service 缺失 → 退回裸 resource_type
+    return {
+        "resource_id": _id_str(r.get("resource_id")),
+        "resource_name": _clean(r.get("resource_name")),
+        "resource_type": resource_type,   # 如 vke.Cluster / ecs.Instance
+        "region": _clean(r.get("region")),
+        "zone": None,                     # 火山清单无 zone 字段
+        "status_native": None,            # 清单无状态字段
+        "created_at_resource": _parse_cloud_datetime(r.get("create_time")),
+        "tags": _normalize_tags(r.get("tags")),   # 原生已是小写 key/value
+        "raw": r,                         # account_id/project_name/公私网 IP 等只进 raw
+    }
+
+
+def fetch_volcengine_resource_inventory(
+    ak: str,
+    sk: str,
+    *,
+    page_size: int = 100,
+    sleep_time: float = 2,
+) -> Dict[str, Any]:
+    """拉取火山引擎资产概览计数 + 全量明细（一次 event loop、一个客户端对象）。
+
+    counts 的 group_name 是云侧原生类型值，与归一化 resource_type（service.type
+    拼接）可能存在格式差异，仅作概览展示与总数校验，不参与逐类型对账。
+
+    Returns:
+        {'by_type': [...], 'by_region': [...], 'expected_total': int|None,
+         'rows': [归一化资源行]}
+        rows 用的是 fetch_instance_info 返回值（铁律 1）；resource_id 为空的
+        脏行已剔除。平台不传 max_pages，CID 默认拉全量。
+    """
+    from cloudinstancehandler.volcengine.Resource import Resource as VolcResource
+
+    async def _fetch_all():
+        client = VolcResource(ak, sk)
+        by_type = await client.fetch_resource_counts(group_by_key="ResourceType")
+        by_region = await client.fetch_resource_counts(group_by_key="Region")
+        records = await client.fetch_instance_info(page_size=page_size, sleep_time=sleep_time)
+        return by_type, by_region, records
+
+    df_type, df_region, records = asyncio.run(_fetch_all())
+    rows = [
+        norm for norm in (_volcengine_normalize_resource(r) for r in (records or []))
+        if norm["resource_id"]
+    ]
+    by_type = _counts_df_to_rows(df_type)
+    return {
+        "by_type": by_type,
+        "by_region": _counts_df_to_rows(df_region),
+        "expected_total": sum(item["count"] for item in by_type) if by_type else None,
+        "rows": rows,
+    }
+
+
+def _volcengine_normalize_rule(r: Dict[str, Any]) -> Dict[str, Any]:
+    regions_raw = r.get("regions")
+    regions = []
+    if isinstance(regions_raw, (list, tuple)):
+        regions = [rid for rid in (_id_str(x) for x in regions_raw) if rid]
+    return {
+        "alarm_id": _id_str(r.get("id")),             # 规则 ID 在原生 id 列
+        "alarm_name": _clean(r.get("rule_name")),
+        "namespace": _clean(r.get("namespace")),
+        "product_category": None,                     # 火山无产品类目字段
+        "enabled": _to_bool(r.get("enable_state")),
+        "rule_type_raw": _clean(r.get("rule_type")),
+        "regions": regions,
+        "raw": r,
+    }
+
+
+def _volcengine_normalize_associations(df) -> List[Dict[str, Any]]:
+    """火山 OBServer 展开表 → 平台关联行。
+
+    ⚠️ CID 展开表暂无 alarm_id 规范列（规则 ID 在原生 id 列），alarm_id 优先
+    取规范列、缺失时回退 id 列（前向兼容 CID 未来补列）。resource_id 非空 →
+    INSTANCE；NaN → GLOBAL_DIMENSION（无绑定资源的规则展开行 = 火山全局规则，
+    不是 ALL，扫描判定忽略）。展开行是规则字段副本，规则表已存 raw_json，
+    关联行不存 raw（同阿里先例）。按 (alarm_id, resource_id, scope) 去重。
+    """
+    if df is None or df.empty:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for row in df.to_dict("records"):
+        alarm_id = _id_str(row.get("alarm_id")) or _id_str(row.get("id"))
+        if alarm_id is None:
+            continue
+        resource_id = _id_str(row.get("resource_id"))
+        scope = SCOPE_INSTANCE if resource_id else SCOPE_GLOBAL_DIMENSION
+        key = (alarm_id, resource_id, scope)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "alarm_id": alarm_id,
+            "resource_id": resource_id,       # GLOBAL_DIMENSION 行为 None
+            "scope": scope,
+            "namespace": _clean(row.get("namespace")),
+            "tag_key": None, "tag_value": None,
+            "instance_group_id": None, "object_region": None,
+            "policy_regions": None,
+            "raw": None,
+        })
+    return out
+
+
+def fetch_volcengine_alarm_data(ak: str, sk: str, *, page_size: int = 100,
+                                sleep_time: float = 0,
+                                region_id: str = "cn-beijing") -> Dict[str, Any]:
+    """拉取火山引擎 OBServer 告警规则清单 + 关联展开（账号级一次拉全）。
+
+    OBServer.fetch_alarm_rules 吞一切异常（含 400）打印后 break，0 规则无法
+    区分"真无规则"与"权限/参数失败"——由 service 层 0 规则 warning 兜底。
+    展开基于同一客户端对象的规则清单（新建客户端 + 单次调用，铁律 3），结果
+    取返回值（铁律 1）。sleep_time 保留在统一入口签名中；火山分页节奏由 CID
+    内部控制（page_number 递增，无休眠参数）。
+    """
+    from cloudinstancehandler.volcengine.VolcObserve import OBServer as VolcOBServer
+
+    client = VolcOBServer(ak, sk)
+    records = asyncio.run(client.fetch_alarm_rules(
+        page_size=page_size, region_id=region_id))
+    assoc_df = client.fetch_alarms_associated_resources()  # sync 纯本地
+
+    rules = [
+        norm for norm in (_volcengine_normalize_rule(r) for r in (records or []))
+        if norm["alarm_id"]
+    ]
+    return {"rules": rules, "associations": _volcengine_normalize_associations(assoc_df)}
+
+
+# ---------------------------------------------------------------------------
+# 华为 / 腾讯（Phase 5 后续批次交付；归一化映射要点已注记）
+# ---------------------------------------------------------------------------
 # 华为 RMS（sync，累积语义）：先 fetch_resources_summary（含 region_id='global'
 #   条目），再逐 provider_type 调 fetch_resources_by_type 以获得按类型进度与
 #   协作式取消；resource_type = f"{provider}.{type}"；provisioning_state →
@@ -269,6 +424,8 @@ def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[
     """资源清单统一入口（provider 分发）。"""
     if provider == "aliyun":
         return fetch_aliyun_resource_inventory(ak, sk, **kwargs)
+    if provider == "volcengine":
+        return fetch_volcengine_resource_inventory(ak, sk, **kwargs)
     raise _unsupported("resource inventory sync", provider)
 
 
@@ -361,4 +518,6 @@ def fetch_alarm_data(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any
     """告警规则同步统一入口（provider 分发）。"""
     if provider == "aliyun":
         return fetch_aliyun_alarm_data(ak, sk, **kwargs)
+    if provider == "volcengine":
+        return fetch_volcengine_alarm_data(ak, sk, **kwargs)
     raise _unsupported("alarm rule sync", provider, ALARM_SYNC_SUPPORTED_PROVIDERS)

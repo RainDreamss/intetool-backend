@@ -16,6 +16,7 @@ from tests.conftest import login
 
 ACCT = 'pytest-aliyun'        # 避开 en_name='main'（create_app 会对其真实调云）
 ACCT_UNSUPPORTED = 'pytest-tencent'
+ACCT_VOLC = 'pytest-volcengine'
 
 
 # ---------------------------------------------------------------------------
@@ -45,6 +46,17 @@ def tencent_account(app):
 
 
 @pytest.fixture()
+def volcengine_account(app):
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest Volcengine', en_name=ACCT_VOLC,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='volcengine', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_VOLC
+
+
+@pytest.fixture()
 def oper_headers(client, make_user):
     creds = make_user('pytest_oper_res', role='oper')
     token = login(client, creds['username'], creds['password'])
@@ -64,7 +76,6 @@ def patched_cid(monkeypatch):
     state = {'fetch': None}
 
     def fake_fetch(provider, ak, sk, **kwargs):
-        assert provider == 'aliyun'
         assert state['fetch'] is not None, "test forgot to set state['fetch']"
         result = state['fetch']
         return result() if callable(result) else result
@@ -248,6 +259,63 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
         post_sync(client, admin_headers, ACCT, expect=409)   # DB 层或进程层去重（此调用就是要 409，勿加重试）
     finally:
         gate.set()
+
+
+# ---------------------------------------------------------------------------
+# 火山引擎（资源中心前置探测 + 同步链路）
+# ---------------------------------------------------------------------------
+
+def _patch_volc_status(monkeypatch, status):
+    monkeypatch.setattr(cid_data_service, 'volcengine_resource_center_status',
+                        lambda ak, sk: status)
+
+
+def test_volcengine_sync_success(client, admin_headers, volcengine_account,
+                                 patched_cid, monkeypatch):
+    _patch_volc_status(monkeypatch, {'service_status': 'Enabled', 'init_status': None})
+    patched_cid['fetch'] = make_inventory(['v-fake0001', 'v-fake0002'],
+                                          resource_type='ecs.Instance',
+                                          region='cn-beijing')
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['fetched_total'] == 2
+    assert sync['expected_total'] == 2
+
+
+def test_volcengine_service_not_enabled_fails(client, admin_headers, volcengine_account,
+                                              monkeypatch):
+    _patch_volc_status(monkeypatch, {'service_status': 'Disabled', 'init_status': None})
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'failed'
+    assert '资源中心未开通' in sync['error']
+
+
+def test_volcengine_pending_init_does_not_block(client, admin_headers, volcengine_account,
+                                                patched_cid, monkeypatch):
+    # 火山 Pending 期间清单查询已可用（与阿里语义不同），不得拦截
+    _patch_volc_status(monkeypatch, {'service_status': 'Enabled', 'init_status': 'Pending'})
+    patched_cid['fetch'] = make_inventory(['v-fake0001'], resource_type='ecs.Instance',
+                                          region='cn-beijing')
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['fetched_total'] == 1
+
+
+def test_volcengine_probe_failure_not_blocking(client, admin_headers, volcengine_account,
+                                               patched_cid, monkeypatch):
+    # 探测返回 {}（网络/权限失败）不拦截，交一致性校验兜底
+    _patch_volc_status(monkeypatch, {})
+    patched_cid['fetch'] = make_inventory(['v-fake0001'], resource_type='ecs.Instance',
+                                          region='cn-beijing')
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
 
 
 # ---------------------------------------------------------------------------

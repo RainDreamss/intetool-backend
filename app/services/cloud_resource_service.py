@@ -151,22 +151,38 @@ class CloudResourceService:
     @classmethod
     def _precheck_provider(cls, account) -> None:
         """同步前置探测：把可明确诊断的失败在拉数据之前拦截，给可操作的错误文案。"""
-        if account.cloud_provider != 'aliyun':
+        if account.cloud_provider == 'aliyun':
+            status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)
+            if not status:
+                return  # 探测本身失败（网络/权限）不拦截，交给一致性校验兜底
+            if status.get('ServiceStatus') != 'Enabled':
+                raise ValidationError(
+                    "Aliyun ResourceCenter is not enabled for this account. "
+                    "开通为一次性免费操作，需主账号或为子用户额外授权 "
+                    "(EnableResourceCenter + ram:CreateServiceLinkedRole)，开通后等待初始化完成再同步。"
+                )
+            initial = status.get('InitialStatus')
+            if initial not in (None, 'Finished'):
+                raise ValidationError(
+                    f"Aliyun ResourceCenter is initializing (InitialStatus={initial}), retry later"
+                )
             return
-        status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)
-        if not status:
-            return  # 探测本身失败（网络/权限）不拦截，交给一致性校验兜底
-        if status.get('ServiceStatus') != 'Enabled':
-            raise ValidationError(
-                "Aliyun ResourceCenter is not enabled for this account. "
-                "开通为一次性免费操作，需主账号或为子用户额外授权 "
-                "(EnableResourceCenter + ram:CreateServiceLinkedRole)，开通后等待初始化完成再同步。"
-            )
-        initial = status.get('InitialStatus')
-        if initial not in (None, 'Finished'):
-            raise ValidationError(
-                f"Aliyun ResourceCenter is initializing (InitialStatus={initial}), retry later"
-            )
+        if account.cloud_provider == 'volcengine':
+            status = cid_data_service.volcengine_resource_center_status(account.ak, account.sk)
+            if not status:
+                return  # 探测失败不拦截，交给一致性校验兜底（同阿里）
+            if status.get('service_status') != 'Enabled':
+                raise ValidationError(
+                    "火山引擎资源中心未开通，无法拉取资源清单。"
+                    "开通为一次性免费操作，需在火山控制台开通（只读密钥无法代开通），"
+                    "开通后重试同步。"
+                )
+            if status.get('init_status') == 'Pending':
+                # 火山 Pending 期间清单查询已可用（与阿里 InitialStatus 语义不同），不阻塞
+                logger.info(
+                    "volcengine resource center for account '%s' is initializing "
+                    "(init_status=Pending); inventory queries remain available",
+                    account.en_name)
 
     @classmethod
     def _consistency_verdict(cls, expected: Optional[int],
