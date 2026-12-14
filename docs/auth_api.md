@@ -98,7 +98,13 @@ curl -X POST http://<host>:5000/api/auth \
 | 缺少 JSON body | 400 | `Invalid_Request` | `Request body is required` |
 | username/password 缺失或为空 | 400 | `Validation_Error` | Pydantic 校验信息 |
 | 用户名或密码错误 | 401 | `Login_Failed` | `Invalid credentials` |
-| 账号被停用 | 401/403 | `Login_Failed` / `Account_Disabled` | 以实际返回为准 |
+| 账号被停用（登录接口） | 401 | `Login_Failed` | `Invalid credentials`（与密码错误不可区分，反账号枚举设计） |
+
+> 登录接口对停用账号统一返回 401 `Login_Failed`，与密码错误不可区分
+> （见 `app/services/user_service.py` 的 `authenticate_user`）。403
+> `Account_Disabled` 只出现在**携带合法 Token 的业务接口**上：会话期间账号
+> 被停用或删除时，由 `app/services/auth_service.py` 的 `require_auth` 返回
+> （见 0.3 节）。
 
 ```json
 {

@@ -12,13 +12,13 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 
 ```json
 {
-  "code": "200",
+  "code": "success",
   "message": "Success",
   "data": { ... }
 }
 ```
 
-- `code`: 业务状态码（字符串），`"200"` 表示成功
+- `code`: 业务状态码（字符串），`"success"` 表示成功
 - `message`: 人类可读提示信息
 - `data`: 返回数据（可能为 `null`）
 
@@ -122,7 +122,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   - 仅允许 ASCII 字符：字母、数字、`_`、`.`、`-`（含中文等字符返回 400）
 - **Response**: `data` 为主机对象数组，**按输入顺序**返回；未命中的主机名不出现在结果中
   ```json
-  { "code": "200", "message": "Success", "data": [ {主机对象}, ... ] }
+  { "code": "success", "message": "Success", "data": [ {主机对象}, ... ] }
   ```
 
 ---
@@ -183,7 +183,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Response**:
   ```json
   {
-    "code": "200",
+    "code": "success",
     "message": "Success",
     "data": {
       "data": [ {主机对象}, ... ],
@@ -225,7 +225,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Response**:
   ```json
   {
-    "code": "200",
+    "code": "success",
     "message": "Success",
     "data": [
       {
@@ -263,7 +263,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Response**:
   ```json
   {
-    "code": "200",
+    "code": "success",
     "message": "Success",
     "data": [
       {
@@ -325,7 +325,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Response**:
   ```json
   {
-    "code": "200",
+    "code": "success",
     "message": "Success",
     "data": {
       "dns_server": "223.5.5.5",
