@@ -16,7 +16,8 @@ from app.services import cid_data_service
 from tests.conftest import login
 
 ACCT = 'pytest-aliyun'        # 避开 en_name='main'（create_app 会对其真实调云）
-ACCT_UNSUPPORTED = 'pytest-huawei'
+ACCT_HUAWEI = 'pytest-huawei'
+ACCT_FAKECLOUD = 'pytest-fakecloud'
 ACCT_TENCENT = 'pytest-tencent'
 ACCT_VOLC = 'pytest-volcengine'
 
@@ -40,11 +41,26 @@ def aliyun_account(app):
 def huawei_account(app):
     with app.app_context():
         CloudAccountDAO.create_account(
-            cn_name='Pytest Huawei', en_name=ACCT_UNSUPPORTED,
+            cn_name='Pytest Huawei', en_name=ACCT_HUAWEI,
             ak='fake-ak-not-real', sk='fake-sk-not-real',
             cloud_provider='huaweicloud', allowed_roles=['admin'])
         db.session.commit()
-    return ACCT_UNSUPPORTED
+    return ACCT_HUAWEI
+
+
+@pytest.fixture()
+def fakecloud_account(app):
+    """四云齐后 unsupported 分支只能经假 provider 触达。
+
+    直接经 DAO 播种绕过 Pydantic schema 的 provider Literal 校验。
+    """
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest FakeCloud', en_name=ACCT_FAKECLOUD,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='fakecloud', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_FAKECLOUD
 
 
 @pytest.fixture()
@@ -433,11 +449,58 @@ def test_tencentcloud_sync_success_without_overview(client, admin_headers,
 
 
 # ---------------------------------------------------------------------------
+# 华为云（RMS 全局服务，无前置探测；summary 为服务端概览）
+# ---------------------------------------------------------------------------
+
+def make_huawei_inventory():
+    rows = [
+        {'resource_id': 'fake-instance-0001', 'resource_name': 'hw-web-01',
+         'resource_type': 'ecs.cloudservers', 'region': 'cn-north-4',
+         'zone': None, 'status_native': 'Running', 'created_at_resource': None,
+         'tags': [{'key': 'env', 'value': 'pytest'}],
+         'raw': {'id': 'fake-instance-0001'}},
+        {'resource_id': 'fake-iam-user-01', 'resource_name': 'hw-user-01',
+         'resource_type': 'iam.users', 'region': 'global',
+         'zone': None, 'status_native': None, 'created_at_resource': None,
+         'tags': [], 'raw': {'id': 'fake-iam-user-01'}},
+    ]
+    return {
+        'by_type': [{'group_name': 'ecs.cloudservers', 'count': 1},
+                    {'group_name': 'iam.users', 'count': 1}],
+        'by_region': [{'group_name': 'cn-north-4', 'count': 1},
+                      {'group_name': 'global', 'count': 1}],
+        'expected_total': 2,
+        'rows': rows,
+    }
+
+
+def test_huaweicloud_sync_success(client, admin_headers, huawei_account, patched_cid):
+    patched_cid['fetch'] = make_huawei_inventory()
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_HUAWEI)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['expected_total'] == 2
+    assert sync['fetched_total'] == 2
+    assert sync['upserted_count'] == 2
+    assert sync['summary_by_type'] == [
+        {'group_name': 'ecs.cloudservers', 'count': 1},
+        {'group_name': 'iam.users', 'count': 1},
+    ]
+
+    listing = client.get(f'/api/resources?account={ACCT_HUAWEI}',
+                         headers=admin_headers).get_json()
+    assert listing['data']['pagination']['total'] == 2
+    regions = {item['region'] for item in listing['data']['items']}
+    assert regions == {'cn-north-4', 'global'}
+
+
+# ---------------------------------------------------------------------------
 # 入参与权限
 # ---------------------------------------------------------------------------
 
-def test_sync_unsupported_provider_rejected(client, admin_headers, huawei_account):
-    body = post_sync(client, admin_headers, ACCT_UNSUPPORTED, expect=400)
+def test_sync_unsupported_provider_rejected(client, admin_headers, fakecloud_account):
+    body = post_sync(client, admin_headers, ACCT_FAKECLOUD, expect=400)
     assert body['code'] == 'Validation_Error'
     assert 'not yet available' in body['message']
 

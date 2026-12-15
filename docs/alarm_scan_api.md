@@ -47,6 +47,7 @@
 
 - `PARSE_ERROR` 关联行不参与覆盖判定（安全侧），数量在 `stats.parse_error_rows` 与任务 `warning` 提示。
 - `GLOBAL_DIMENSION`（火山全局规则）行不参与覆盖判定；其覆盖的资源类型应在 profile 的 `types_covered_by_global_rules` 中配置，否则相应资源可能报 UNCOVERED。
+- 华为 `ALL_INSTANCE` 规则由同步适配层合成的 `scope=ALL` 行同样走上面的 Namespace 映射判定（种子已含 `SYS.ECS` ↔ `ecs.%` 等五条映射）；`RESOURCE_GROUP` 合成的 `scope=GROUP` 行判 SUSPECTED_COVERED。
 - Namespace↔类型映射缺失时保守判 UNCOVERED（宁多报不漏报）；运维经映射表接口补充后重扫即可。
 - `require_rule_enabled=true` 时只认**启用状态**规则的覆盖（默认 false，与老脚本行为一致）。
 

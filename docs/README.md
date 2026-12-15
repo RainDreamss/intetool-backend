@@ -18,8 +18,8 @@
 | [cloud_account_api.md](./cloud_account_api.md) | `cloud_account.py` | `/api/cloud-accounts` | 多云账号（AK/SK）管理 |
 | [cloud_tool_api.md](./cloud_tool_api.md) | `cloud_tool.py` | `/api/cloud-tools` | 云工具：地域列表、RAM 用户批量查询、IP 定位与实例查询 |
 | [cloud_monitor_api.md](./cloud_monitor_api.md) | `cloud_monitor.py` | `/api/cloud-monitor` | 云监控：共享带宽包与 EIP 带宽排行 |
-| [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（当前支持阿里云，四云逐云交付）🆕 |
-| [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（当前支持阿里云）🆕 |
+| [cloud_resource_api.md](./cloud_resource_api.md) | `cloud_resource.py` | `/api/resources` | 云资产清单：后台同步任务、资产分页/概览（四云已齐）🆕 |
+| [alarm_rule_api.md](./alarm_rule_api.md) | `alarm_rule.py` | `/api/alarm-rules` | 告警规则清单 + 规则×资源关联展开（scope 归一），扫描输入数据（四云已齐）🆕 |
 | [alarm_scan_api.md](./alarm_scan_api.md) | `alarm_scan.py` | `/api/scans`、`/api/scan-profiles`、`/api/alarm-ns-type-map`、`/api/scan-schedules`、`/api/scan-shields` | 未配告警规则扫描：扫描任务/结果、profile 过滤配置、Namespace↔类型映射、定时扫描计划、资源屏蔽处置闭环 🆕 |
 | [oper_group_api.md](./oper_group_api.md) | `oper_group.py` | `/api/oper-groups` | 运维组管理 |
 | [remote_host_api.md](./remote_host_api.md) | `remote_host.py` | `/api/remotehosts` | 远程主机凭证管理 + 远程 `/etc/hosts` 增删查 |

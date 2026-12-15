@@ -155,6 +155,9 @@ class CloudResourceService:
         腾讯（tencentcloud）不做前置探测：CID 没有 cloudrc 资源中心开通状态的
         探测 API。未开通时表现为拉取报错或空结果，由 _consistency_verdict 的
         expected=None 分支兜底为 failed（fetched=0 即可疑）。
+
+        华为（huaweicloud）同样无前置探测：RMS 是全局服务，没有需要开通的
+        资源中心开关；summary 为服务端独立概览，失败由一致性校验兜底。
         """
         if account.cloud_provider == 'aliyun':
             status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)

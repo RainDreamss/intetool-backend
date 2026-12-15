@@ -12,12 +12,14 @@ import pytest
 
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
-from app.models.alarm_rule import AlarmRuleResource, AlarmRuleSync
+from app.models.alarm_rule import AlarmRule, AlarmRuleResource, AlarmRuleSync
+from app.models.cloud_resource import CloudResource
 from app.services import cid_data_service
 from tests.conftest import login
 
 ACCT = 'pytest-aliyun-alarm'   # 避开 en_name='main'（create_app 会对其真实调云）
-ACCT_UNSUPPORTED = 'pytest-huawei-alarm'
+ACCT_HUAWEI = 'pytest-huawei-alarm'
+ACCT_FAKECLOUD = 'pytest-fakecloud-alarm'
 ACCT_TENCENT = 'pytest-tencent-alarm'
 ACCT_VOLC = 'pytest-volcengine-alarm'
 
@@ -41,11 +43,23 @@ def aliyun_account(app):
 def huawei_account(app):
     with app.app_context():
         CloudAccountDAO.create_account(
-            cn_name='Pytest Huawei Alarm', en_name=ACCT_UNSUPPORTED,
+            cn_name='Pytest Huawei Alarm', en_name=ACCT_HUAWEI,
             ak='fake-ak-not-real', sk='fake-sk-not-real',
             cloud_provider='huaweicloud', allowed_roles=['admin'])
         db.session.commit()
-    return ACCT_UNSUPPORTED
+    return ACCT_HUAWEI
+
+
+@pytest.fixture()
+def fakecloud_account(app):
+    """四云齐后 unsupported 分支只能经假 provider 触达（DAO 绕过 schema Literal）。"""
+    with app.app_context():
+        CloudAccountDAO.create_account(
+            cn_name='Pytest FakeCloud Alarm', en_name=ACCT_FAKECLOUD,
+            ak='fake-ak-not-real', sk='fake-sk-not-real',
+            cloud_provider='fakecloud', allowed_roles=['admin'])
+        db.session.commit()
+    return ACCT_FAKECLOUD
 
 
 @pytest.fixture()
@@ -92,15 +106,15 @@ def patched_cid(monkeypatch):
 
 
 def make_rule(alarm_id, *, namespace='acs_ecs_dashboard', product_category='ecs',
-              enabled=True, name=None):
+              enabled=True, name=None, rule_type_raw=None, regions=None):
     return {
         'alarm_id': alarm_id,
         'alarm_name': name if name is not None else f'fake-rule-{alarm_id}',
         'namespace': namespace,
         'product_category': product_category,
         'enabled': enabled,
-        'rule_type_raw': None,
-        'regions': [],
+        'rule_type_raw': rule_type_raw,
+        'regions': regions or [],
         'raw': {'RuleId': alarm_id},
     }
 
@@ -309,6 +323,85 @@ def test_tencentcloud_sync_scopes_and_columns(app, client, admin_headers,
         assert tags == [('env', 'prod'), ('team', 'ops')]
 
 
+# ---------------------------------------------------------------------------
+# 华为云（规则按地域管理；地域清单来自 active 资产）
+# ---------------------------------------------------------------------------
+
+def seed_huawei_regions(app, regions, account=ACCT_HUAWEI):
+    with app.app_context():
+        for index, region in enumerate(regions):
+            db.session.add(CloudResource(
+                account_en_name=account, provider='huaweicloud',
+                resource_id=f'fake-hw-{index:04d}',
+                resource_name=f'fake-name-{index:04d}',
+                resource_type='ecs.cloudservers', region=region,
+                tags_json='[]', raw_json='{}', status='active'))
+        db.session.commit()
+
+
+def test_huaweicloud_sync_regions_and_scopes(app, client, admin_headers,
+                                             huawei_account, monkeypatch):
+    seed_huawei_regions(app, ['cn-north-4', 'cn-south-1', 'global'])
+    captured = {}
+
+    def fake_fetch(provider, ak, sk, **kwargs):
+        captured['provider'] = provider
+        captured.update(kwargs)
+        return make_alarm_data(
+            rules=[
+                make_rule('hw-inst', namespace='SYS.ECS', product_category=None,
+                          rule_type_raw='STATIC', regions=['cn-north-4']),
+                make_rule('hw-all', namespace='SYS.ECS', product_category=None,
+                          rule_type_raw='ALL_INSTANCE', regions=['cn-north-4']),
+                make_rule('hw-group', namespace='SYS.ECS', product_category=None,
+                          rule_type_raw='RESOURCE_GROUP', regions=['cn-north-4']),
+            ],
+            associations=[
+                make_assoc('hw-inst', 'fake-instance-1', 'INSTANCE',
+                           namespace='SYS.ECS'),
+                make_assoc('hw-all', None, 'ALL', namespace='SYS.ECS'),
+                make_assoc('hw-group', None, 'GROUP', namespace='SYS.ECS',
+                           instance_group_id='group-fake01'),
+            ])
+
+    monkeypatch.setattr(cid_data_service, 'fetch_alarm_data', fake_fetch)
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_HUAWEI)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['rule_count'] == 3
+    assert sync['assoc_count'] == 3
+    assert sync['scope_counts'] == {'INSTANCE': 1, 'ALL': 1, 'GROUP': 1}
+
+    # ① 传给适配层的地域清单：剔除 global，且非空
+    assert captured['provider'] == 'huaweicloud'
+    assert set(captured['regions']) == {'cn-north-4', 'cn-south-1'}
+    assert 'global' not in captured['regions']
+
+    # ③ 落库 scope/regions_json/alarm_id 正确
+    with app.app_context():
+        rules = AlarmRule.query.filter_by(account_en_name=ACCT_HUAWEI).all()
+        assert sorted(r.alarm_id for r in rules) == ['hw-all', 'hw-group', 'hw-inst']
+        assert all(json.loads(r.regions_json) == ['cn-north-4'] for r in rules)
+        rows = AlarmRuleResource.query.filter_by(account_en_name=ACCT_HUAWEI).all()
+        by_scope = {r.scope: r for r in rows}
+        assert by_scope['INSTANCE'].resource_id == 'fake-instance-1'
+        assert by_scope['ALL'].resource_id is None
+        assert by_scope['ALL'].namespace == 'SYS.ECS'
+        assert by_scope['GROUP'].resource_id is None
+        assert by_scope['GROUP'].instance_group_id == 'group-fake01'
+
+
+def test_huaweicloud_sync_requires_synced_assets(app, client, admin_headers,
+                                                 huawei_account):
+    # ② 无资产账号：start_sync 直接 400（中文业务提示，不创建任务行）
+    body = post_sync(client, admin_headers, ACCT_HUAWEI, expect=400)
+    assert body['code'] == 'Validation_Error'
+    assert '请先完成资产同步' in body['message']
+    with app.app_context():
+        assert AlarmRuleSync.query.filter_by(account_en_name=ACCT_HUAWEI).count() == 0
+
+
 def test_sync_failed_on_adapter_error(client, admin_headers, aliyun_account, patched_cid):
     def boom():
         raise RuntimeError('cid said no')
@@ -372,8 +465,8 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
 # 入参与权限
 # ---------------------------------------------------------------------------
 
-def test_sync_unsupported_provider_rejected(client, admin_headers, huawei_account):
-    body = post_sync(client, admin_headers, ACCT_UNSUPPORTED, expect=400)
+def test_sync_unsupported_provider_rejected(client, admin_headers, fakecloud_account):
+    body = post_sync(client, admin_headers, ACCT_FAKECLOUD, expect=400)
     assert body['code'] == 'Validation_Error'
     assert 'not yet available' in body['message']
 

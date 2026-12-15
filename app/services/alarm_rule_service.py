@@ -20,6 +20,7 @@ from app import db
 from app.dao.alarm_rule_dao import (AlarmRuleDAO, AlarmRuleResourceDAO,
                                     AlarmRuleSyncDAO)
 from app.dao.cloud_account_dao import CloudAccountDAO
+from app.dao.cloud_resource_dao import CloudResourceDAO
 from app.exceptions import ConflictError, ResourceNotFoundError, ValidationError
 from app.models.alarm_rule import AlarmRuleSync, _utcnow
 from app.schemas.alarm_rule_schema import (AlarmRuleResponse,
@@ -33,6 +34,12 @@ logger = logging.getLogger("app.alarm_rule")
 _ERROR_TEXT_LIMIT = 2000
 _WARNING_TEXT_LIMIT = 1000
 _TASK_KIND = "alarm_rule_sync"
+
+# 华为规则按地域管理，而地域清单只能来自该账号已同步的资产
+_HUAWEI_REGION_REQUIRED_MESSAGE = (
+    "华为云告警规则按地域管理，地域清单来自该账号已同步的资产；"
+    "请先完成资产同步（POST /api/resources/sync）再同步规则。"
+)
 
 
 class AlarmRuleService:
@@ -52,6 +59,10 @@ class AlarmRuleService:
                 f"alarm rule sync is not yet available for provider '{provider}' "
                 f"(supported: {', '.join(cid_data_service.ALARM_SYNC_SUPPORTED_PROVIDERS)})"
             )
+        if provider == 'huaweicloud' and not cls._huaweicloud_regions(account_en_name):
+            # 华为规则按地域管理，地域清单来自资产侧（同老脚本语义）；这是
+            # 业务前置条件（依赖 DB 状态，不是入参格式校验），故放 service。
+            raise ValidationError(_HUAWEI_REGION_REQUIRED_MESSAGE)
         if AlarmRuleSyncDAO.has_unfinished(account_en_name):
             raise ConflictError("An alarm rule sync task is already pending/running for this account")
 
@@ -107,10 +118,17 @@ class AlarmRuleService:
                 cls._finish(sync, 'failed', error='cancelled by user')
                 return
 
+            fetch_kwargs = {"page_size": page_size, "sleep_time": sleep_seconds}
+            if sync.provider == 'huaweicloud':
+                # 任务执行时再取一次地域清单，避免 start 与执行之间资产变化
+                regions = cls._huaweicloud_regions(sync.account_en_name)
+                if not regions:
+                    cls._finish(sync, 'failed',
+                                error=_HUAWEI_REGION_REQUIRED_MESSAGE)
+                    return
+                fetch_kwargs["regions"] = regions
             data = cid_data_service.fetch_alarm_data(
-                sync.provider, account.ak, account.sk,
-                page_size=page_size, sleep_time=sleep_seconds,
-            )
+                sync.provider, account.ak, account.sk, **fetch_kwargs)
             rules = data["rules"]
             associations = data["associations"]
             sync.progress = 60
@@ -160,6 +178,24 @@ class AlarmRuleService:
             sync = AlarmRuleSyncDAO.get_by_id(sync_id)
             if sync is not None:
                 cls._finish(sync, 'failed', error=f"{type(exc).__name__}: {exc}")
+
+    @classmethod
+    def _huaweicloud_regions(cls, account_en_name: str) -> List[str]:
+        """华为告警规则的地域清单：该账号 active 资产的地域聚合。
+
+        剔除 'global'（IAM 等全局资源不是有效 CES 地域）与 None/空值。
+        资产未同步或全为全局资源时返回空列表。
+        """
+        regions: List[str] = []
+        for item in CloudResourceDAO.count_by_group(account_en_name, 'region', 'active'):
+            name = item.get('group_name')
+            if name is None:
+                continue
+            name = str(name).strip()
+            if not name or name == 'global':
+                continue
+            regions.append(name)
+        return regions
 
     @classmethod
     def _cancelled(cls, sync: AlarmRuleSync) -> bool:

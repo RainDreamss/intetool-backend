@@ -21,6 +21,11 @@ from app.services.cid_data_service import (
     _aliyun_normalize_resource,
     _clean,
     _counts_df_to_rows,
+    _huaweicloud_normalize_associations,
+    _huaweicloud_normalize_resource,
+    _huaweicloud_normalize_rule,
+    _huaweicloud_summary_counts,
+    _huaweicloud_synthesize_scope_rows,
     _id_str,
     _is_null,
     _normalize_tags,
@@ -33,6 +38,7 @@ from app.services.cid_data_service import (
     _volcengine_normalize_associations,
     _volcengine_normalize_rule,
     _volcengine_normalize_resource,
+    fetch_huaweicloud_resource_inventory,
     fetch_tencentcloud_resource_inventory,
     fetch_volcengine_resource_inventory,
 )
@@ -767,6 +773,289 @@ class TestTencentcloudNormalizeAssociations:
         assert _tencentcloud_normalize_associations(df) == []
 
 
+class TestHuaweicloudNormalizeResource:
+    def test_full_record(self):
+        row = _huaweicloud_normalize_resource({
+            'id': 'fake-instance-0001',
+            'name': 'hw-web-01',
+            'provider': 'ecs',
+            'type': 'cloudservers',
+            'region_id': 'cn-north-4',
+            'provisioning_state': 'Running',
+            'created': '2026-01-02T03:04:05Z',
+            'tags': [{'key': 'env', 'value': 'prod'}],
+            'state': 'ACTIVE',                       # 只进 raw
+        })
+        assert row['resource_id'] == 'fake-instance-0001'
+        assert row['resource_name'] == 'hw-web-01'
+        assert row['resource_type'] == 'ecs.cloudservers'
+        assert row['region'] == 'cn-north-4'
+        assert row['zone'] is None
+        assert row['status_native'] == 'Running'
+        assert row['created_at_resource'] == datetime(2026, 1, 2, 3, 4, 5)
+        assert row['tags'] == [{'key': 'env', 'value': 'prod'}]
+        assert row['raw']['state'] == 'ACTIVE'
+
+    def test_global_region_preserved(self):
+        row = _huaweicloud_normalize_resource({
+            'id': 'fake-iam-0001', 'provider': 'iam', 'type': 'users',
+            'region_id': 'global',
+        })
+        assert row['region'] == 'global'
+
+    def test_missing_provider_or_type(self):
+        assert _huaweicloud_normalize_resource(
+            {'id': 'fake-1', 'type': 'buckets'})['resource_type'] == 'buckets'
+        assert _huaweicloud_normalize_resource(
+            {'id': 'fake-1', 'provider': 'obs'})['resource_type'] == 'obs'
+        assert _huaweicloud_normalize_resource({'id': 'fake-1'})['resource_type'] is None
+
+    def test_cdn_domains_id_name_swapped(self):
+        # 老脚本语义：cdn.domains 的 id/name 返回不统一，落库时对调
+        row = _huaweicloud_normalize_resource({
+            'id': 'fake-cdn-id-01', 'name': 'fake.example.test',
+            'provider': 'cdn', 'type': 'domains', 'region_id': 'global',
+        })
+        assert row['resource_id'] == 'fake.example.test'
+        assert row['resource_name'] == 'fake-cdn-id-01'
+
+    def test_other_cdn_types_not_swapped(self):
+        row = _huaweicloud_normalize_resource({
+            'id': 'fake-cdn-id-02', 'name': 'fake-cdn-name',
+            'provider': 'cdn', 'type': 'other',
+        })
+        assert row['resource_id'] == 'fake-cdn-id-02'
+        assert row['resource_name'] == 'fake-cdn-name'
+
+    def test_nan_values_become_none(self):
+        row = _huaweicloud_normalize_resource({
+            'id': float('nan'), 'name': float('nan'), 'provider': 'ecs',
+            'type': 'cloudservers', 'region_id': float('nan'),
+            'provisioning_state': float('nan'), 'created': float('nan'),
+            'tags': float('nan'),
+        })
+        assert row['resource_id'] is None
+        assert row['resource_name'] is None
+        assert row['region'] is None
+        assert row['status_native'] is None
+        assert row['created_at_resource'] is None
+        assert row['tags'] == []
+
+
+class TestHuaweicloudSummaryCounts:
+    def _df(self, rows):
+        return pd.DataFrame(rows)
+
+    def test_group_by_type_and_region(self):
+        df = self._df([
+            {'provider_type': 'ecs.cloudservers', 'region_id': 'cn-north-4', 'count': 2},
+            {'provider_type': 'ecs.cloudservers', 'region_id': 'cn-south-1', 'count': 1},
+            {'provider_type': 'vpc.vpcs', 'region_id': 'global', 'count': 1},
+        ])
+        assert _huaweicloud_summary_counts(df, 'provider_type') == [
+            {'group_name': 'ecs.cloudservers', 'count': 3},
+            {'group_name': 'vpc.vpcs', 'count': 1},
+        ]
+        assert _huaweicloud_summary_counts(df, 'region_id') == [
+            {'group_name': 'cn-north-4', 'count': 2},
+            {'group_name': 'cn-south-1', 'count': 1},
+            {'group_name': 'global', 'count': 1},
+        ]
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _huaweicloud_summary_counts(df, 'provider_type') == []
+
+    def test_inventory_uses_summary_for_expected_total(self, monkeypatch):
+        import importlib
+        rms_mod = importlib.import_module('cloudinstancehandler.hwyun.RMS')
+
+        summary = pd.DataFrame([
+            {'provider_type': 'ecs.cloudservers', 'region_id': 'cn-north-4', 'count': 2},
+            {'provider_type': 'vpc.vpcs', 'region_id': 'global', 'count': 1},
+        ])
+        records = [
+            {'id': 'fake-instance-0001', 'name': 'hw-web-01', 'provider': 'ecs',
+             'type': 'cloudservers', 'region_id': 'cn-north-4'},
+            {'id': 'fake-instance-0002', 'name': 'hw-web-02', 'provider': 'ecs',
+             'type': 'cloudservers', 'region_id': 'cn-north-4'},
+            {'id': 'fake-vpc-0001', 'name': 'hw-vpc-01', 'provider': 'vpc',
+             'type': 'vpcs', 'region_id': 'global'},
+            {'id': None, 'name': 'fake-dirty', 'provider': 'ecs',
+             'type': 'cloudservers'},               # 脏行：无 id
+        ]
+
+        class FakeRMS:
+            def __init__(self, ak, sk):
+                pass
+
+            def fetch_resources_summary(self, region_id='cn-north-4'):
+                return summary
+
+            def fetch_instance_info(self, limit=200, sleep_time=0):
+                return records
+
+        monkeypatch.setattr(rms_mod, 'RMS', FakeRMS)
+        result = fetch_huaweicloud_resource_inventory('fake-ak', 'fake-sk')
+        assert result['expected_total'] == 3
+        assert result['by_type'] == [
+            {'group_name': 'ecs.cloudservers', 'count': 2},
+            {'group_name': 'vpc.vpcs', 'count': 1},
+        ]
+        assert result['by_region'] == [
+            {'group_name': 'cn-north-4', 'count': 2},
+            {'group_name': 'global', 'count': 1},
+        ]
+        assert len(result['rows']) == 3               # 无 id 脏行被剔除
+
+    def test_inventory_empty_summary_expected_total_none(self, monkeypatch):
+        import importlib
+        rms_mod = importlib.import_module('cloudinstancehandler.hwyun.RMS')
+
+        class FakeRMS:
+            def __init__(self, ak, sk):
+                pass
+
+            def fetch_resources_summary(self, region_id='cn-north-4'):
+                return pd.DataFrame()
+
+            def fetch_instance_info(self, limit=200, sleep_time=0):
+                return []
+
+        monkeypatch.setattr(rms_mod, 'RMS', FakeRMS)
+        result = fetch_huaweicloud_resource_inventory('fake-ak', 'fake-sk')
+        assert result['expected_total'] is None
+        assert result['by_type'] == []
+        assert result['rows'] == []
+
+
+class TestHuaweicloudNormalizeRule:
+    def test_full_record_and_injected_region(self):
+        row = _huaweicloud_normalize_rule({
+            'alarm_id': 'fake-alarm-0001',
+            'name': 'fake-cpu-rule',
+            'namespace': 'SYS.ECS',
+            'type': 'ALL_INSTANCE',
+            'enabled': True,
+            'comparison_operator': '>=',             # 只进 raw
+        }, 'cn-north-4')
+        assert row['alarm_id'] == 'fake-alarm-0001'
+        assert row['alarm_name'] == 'fake-cpu-rule'
+        assert row['namespace'] == 'SYS.ECS'
+        assert row['product_category'] is None
+        assert row['enabled'] is True
+        assert row['rule_type_raw'] == 'ALL_INSTANCE'
+        assert row['regions'] == ['cn-north-4']
+        assert row['raw']['comparison_operator'] == '>='
+
+    def test_missing_id_gives_none(self):
+        assert _huaweicloud_normalize_rule({'name': 'x'}, 'cn-north-4')['alarm_id'] is None
+
+    def test_nan_values_become_none(self):
+        row = _huaweicloud_normalize_rule({
+            'alarm_id': float('nan'), 'name': float('nan'),
+            'namespace': float('nan'), 'type': float('nan'),
+            'enabled': float('nan'),
+        }, 'cn-north-4')
+        assert row['alarm_id'] is None
+        assert row['alarm_name'] is None
+        assert row['namespace'] is None
+        assert row['enabled'] is None
+        assert row['regions'] == ['cn-north-4']
+
+
+class TestHuaweicloudNormalizeAssociations:
+    def _df(self, rows):
+        return pd.DataFrame(rows)
+
+    def test_rows_become_instance(self):
+        df = self._df([
+            {'alarm_id': 'fake-alarm-1', 'resource_id': 'fake-instance-1',
+             'namespace': 'SYS.ECS', 'type_name': 'fake-instance-1'},
+        ])
+        out = _huaweicloud_normalize_associations(df)
+        assert len(out) == 1
+        assert out[0]['alarm_id'] == 'fake-alarm-1'
+        assert out[0]['resource_id'] == 'fake-instance-1'
+        assert out[0]['scope'] == 'INSTANCE'
+        assert out[0]['namespace'] == 'SYS.ECS'
+        assert out[0]['raw'] is None
+        assert out[0]['tag_key'] is None and out[0]['instance_group_id'] is None
+
+    def test_empty_resource_id_skipped(self):
+        df = self._df([
+            {'alarm_id': 'fake-alarm-1', 'resource_id': float('nan')},
+            {'alarm_id': 'fake-alarm-2', 'resource_id': 'fake-instance-2'},
+        ])
+        out = _huaweicloud_normalize_associations(df)
+        assert [r['alarm_id'] for r in out] == ['fake-alarm-2']
+
+    def test_dedup_alarm_resource_pair(self):
+        df = self._df([
+            {'alarm_id': 'fake-alarm-1', 'resource_id': 'fake-instance-1'},
+            {'alarm_id': 'fake-alarm-1', 'resource_id': 'fake-instance-1'},
+        ])
+        assert len(_huaweicloud_normalize_associations(df)) == 1
+
+    @pytest.mark.parametrize("df", [None, pd.DataFrame()])
+    def test_empty(self, df):
+        assert _huaweicloud_normalize_associations(df) == []
+
+
+class TestHuaweicloudSynthesizeScopeRows:
+    @staticmethod
+    def _rule(alarm_id, rule_type, namespace='SYS.ECS'):
+        return {'alarm_id': alarm_id, 'alarm_name': f'fake-{alarm_id}',
+                'namespace': namespace, 'product_category': None,
+                'enabled': True, 'rule_type_raw': rule_type,
+                'regions': ['cn-north-4'], 'raw': {}}
+
+    def test_all_instance_synthesizes_all_row(self):
+        out = _huaweicloud_synthesize_scope_rows(
+            [self._rule('a1', 'ALL_INSTANCE')], [])
+        assert len(out) == 1
+        assert out[0]['alarm_id'] == 'a1'
+        assert out[0]['scope'] == 'ALL'
+        assert out[0]['resource_id'] is None
+        assert out[0]['namespace'] == 'SYS.ECS'
+
+    def test_resource_group_without_assoc_synthesizes_group_row(self):
+        out = _huaweicloud_synthesize_scope_rows(
+            [self._rule('a2', 'RESOURCE_GROUP')], [])
+        assert out[0]['scope'] == 'GROUP'
+        assert out[0]['resource_id'] is None
+        assert out[0]['instance_group_id'] is None
+
+    def test_resource_group_with_assoc_not_synthesized(self):
+        assoc = {'alarm_id': 'a3', 'resource_id': 'fake-instance-3',
+                 'scope': 'INSTANCE', 'namespace': 'SYS.ECS'}
+        out = _huaweicloud_synthesize_scope_rows(
+            [self._rule('a3', 'RESOURCE_GROUP')], [assoc])
+        assert out == [assoc]
+
+    def test_plain_rule_not_synthesized(self):
+        assert _huaweicloud_synthesize_scope_rows(
+            [self._rule('a4', 'STATIC')], []) == []
+        assert _huaweicloud_synthesize_scope_rows(
+            [self._rule('a5', None)], []) == []
+
+    def test_synth_rows_appended_after_associations(self):
+        assoc = {'alarm_id': 'a6', 'resource_id': 'fake-instance-6',
+                 'scope': 'INSTANCE', 'namespace': 'SYS.ECS'}
+        out = _huaweicloud_synthesize_scope_rows(
+            [self._rule('a6', 'ALL_INSTANCE'), self._rule('a7', 'RESOURCE_GROUP')],
+            [assoc])
+        assert len(out) == 3
+        assert out[0] is assoc
+        assert {(r['alarm_id'], r['scope']) for r in out[1:]} == \
+            {('a6', 'ALL'), ('a7', 'GROUP')}
+
+    def test_duplicate_rule_rows_synthesize_once(self):
+        rule = self._rule('a8', 'ALL_INSTANCE')
+        out = _huaweicloud_synthesize_scope_rows([rule, dict(rule)], [])
+        assert len(out) == 1
+
+
 class TestProviderDispatch:
     def test_resource_inventory_volcengine(self, monkeypatch):
         sentinel = {'by_type': [], 'by_region': [], 'expected_total': None, 'rows': []}
@@ -796,9 +1085,33 @@ class TestProviderDispatch:
         assert cid_data_service.fetch_alarm_data(
             'tencentcloud', 'fake-ak', 'fake-sk', page_size=100) is sentinel
 
+    def test_resource_inventory_huaweicloud(self, monkeypatch):
+        sentinel = {'by_type': [], 'by_region': [], 'expected_total': None, 'rows': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_huaweicloud_resource_inventory',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_resource_inventory(
+            'huaweicloud', 'fake-ak', 'fake-sk', page_size=100) is sentinel
+
+    def test_alarm_data_huaweicloud_requires_regions(self):
+        # 规则分发要求 regions 非空（服务层从 active 资产生成）；缺失即抛
+        with pytest.raises(ValidationError, match='regions'):
+            cid_data_service.fetch_alarm_data(
+                'huaweicloud', 'fake-ak', 'fake-sk', page_size=100)
+        with pytest.raises(ValidationError, match='regions'):
+            cid_data_service.fetch_alarm_data(
+                'huaweicloud', 'fake-ak', 'fake-sk', regions=[])
+
+    def test_alarm_data_huaweicloud(self, monkeypatch):
+        sentinel = {'rules': [], 'associations': []}
+        monkeypatch.setattr(cid_data_service, 'fetch_huaweicloud_alarm_data',
+                            lambda ak, sk, **kwargs: sentinel)
+        assert cid_data_service.fetch_alarm_data(
+            'huaweicloud', 'fake-ak', 'fake-sk',
+            page_size=100, regions=['cn-north-4']) is sentinel
+
     def test_unsupported_provider_still_rejected(self):
-        # 华为顺延下期：两个入口仍抛 ValidationError
+        # 四云齐后，未知 provider 仍抛 ValidationError
         with pytest.raises(ValidationError):
-            cid_data_service.fetch_resource_inventory('huaweicloud', 'ak', 'sk')
+            cid_data_service.fetch_resource_inventory('fakecloud', 'ak', 'sk')
         with pytest.raises(ValidationError):
-            cid_data_service.fetch_alarm_data('huaweicloud', 'ak', 'sk')
+            cid_data_service.fetch_alarm_data('fakecloud', 'ak', 'sk')

@@ -16,8 +16,8 @@
 3. 累积语义的方法（华为 RMS/CES、阿里 CMS、腾讯 Monitor、火山 OBServer）对
    同一客户端对象重复调用会产生重复行——每个任务新建客户端、只调一次。
 
-交付节奏（backup/plan/alarm_scan_implementation.md）：阿里/火山/腾讯已交付，
-华为按 Phase 5 后续批次补齐；未实现的 provider 抛 ValidationError。
+交付节奏（backup/plan/alarm_scan_implementation.md）：阿里/火山/腾讯/华为已交付
+（Phase 5 四云齐）；未知 provider 仍抛 ValidationError。
 """
 import asyncio
 import math
@@ -29,11 +29,11 @@ import pandas as pd
 
 from app.exceptions import ValidationError
 
-# 资源清单已支持的 provider（随 Phase 5 逐云扩展）
-RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud")
+# 资源清单已支持的 provider（Phase 5 四云齐；新增顺序沿用既有习惯追加）
+RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud", "huaweicloud")
 
-# 告警规则同步已支持的 provider（随 Phase 5 逐云扩展）
-ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud")
+# 告警规则同步已支持的 provider（Phase 5 四云齐）
+ALARM_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud", "huaweicloud")
 
 # 平台统一 scope 枚举（backup/plan/alarm_scan_implementation.md 1.6 节）：
 # INSTANCE=显式绑定资源 / ALL=对全部同类资源生效 / TAG=标签绑定（疑似覆盖）/
@@ -644,13 +644,116 @@ def fetch_tencentcloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
 
 
 # ---------------------------------------------------------------------------
-# 华为（Phase 5 后续批次交付；归一化映射要点已注记）
+# 华为云（RMS 资源清单全 sync；CES 规则清单 sync + 关联展开 sync N+1）
 # ---------------------------------------------------------------------------
-# 华为 RMS（sync，累积语义）：先 fetch_resources_summary（含 region_id='global'
-#   条目），再逐 provider_type 调 fetch_resources_by_type 以获得按类型进度与
-#   协作式取消；resource_type = f"{provider}.{type}"；provisioning_state →
-#   status_native；cdn.domains 行做 id/name 对调适配（老脚本语义，真实数据验证
-#   方向）；5xx/网络异常会直接 raise，任务层兜底。
+# RMS（全局服务，GlobalCredentials，接入地域默认 cn-north-4）：
+#   fetch_resources_summary 为服务端独立概览（provider→types→regions 三层嵌套
+#   展开为平表，每行含 region_id/count 与 provider/type/provider_type），是
+#   校验 expected_total 的有效数据源；fetch_instance_info 以 summary 为清单逐
+#   类型拉明细。summary 非 400 失败时返回空表、明细 5xx 容错返回已收集部分，
+#   任务层一致性校验兜底。region_id='global' 的全局资源原样保留。
+#   cdn.domains 的 id/name 返回不统一，沿老脚本语义对调（真实数据待复核）。
+# CES（逐地域 BasicCredentials）：规则按地域管理，fetch_alarm_rules 返回值
+#   不含 alarm_region_id（该列只在 CID 内部累积时附加），本层逐地域调用时自行
+#   记住并注入 region。关联展开是逐规则 N+1；展开表无关联资源的规则整行消失，
+#   且华为无 scope 列——ALL_INSTANCE / RESOURCE_GROUP 规则必须由本层回读规则
+#   清单合成 scope 行，否则海量误报。
+
+def _huaweicloud_normalize_resource(r: Dict[str, Any]) -> Dict[str, Any]:
+    provider = _clean(r.get("provider"))
+    raw_type = _clean(r.get("type"))
+    if provider is not None:
+        resource_type = f"{provider}.{raw_type}" if raw_type is not None else provider
+    else:
+        resource_type = raw_type          # provider 缺失 → 退回裸 type
+
+    resource_id = _id_str(r.get("id"))
+    resource_name = _clean(r.get("name"))
+    if provider == "cdn" and raw_type == "domains":
+        # CDN 坑（沿老脚本语义）：cdn.domains 的 id/name 返回不统一，对调后
+        # resource_id 取 name 字段、resource_name 取 id 字段。当前无真实华为
+        # 账号，真实数据首次冒烟必须复核对调方向。
+        resource_id = _id_str(r.get("name"))
+        resource_name = _clean(r.get("id"))
+
+    return {
+        "resource_id": resource_id,
+        "resource_name": resource_name,
+        "resource_type": resource_type,   # 如 ecs.cloudservers
+        "region": _clean(r.get("region_id")),   # 'global'（IAM 等）原样保留
+        "zone": None,                     # 华为清单无 zone 字段
+        "status_native": _clean(r.get("provisioning_state")),
+        "created_at_resource": _parse_cloud_datetime(r.get("created")),
+        "tags": _normalize_tags(r.get("tags")),   # 原生已是小写 key/value
+        "raw": r,                         # state/project_id/ep_id 等只进 raw
+    }
+
+
+def _huaweicloud_summary_counts(summary, key: str) -> List[Dict[str, Any]]:
+    """从 RMS summary 平表聚合计数（数据源是服务端概览，非明细）。
+
+    key 取 'provider_type' 或 'region_id'；同一 key 的多行 count 相加。
+    group_name 为空的组跳过（无法用于展示/校验）；按 count 降序、同 count
+    按 group_name 升序，保证输出确定（同腾讯本地聚合风格）。
+    """
+    if summary is None or summary.empty:
+        return []
+    counter: Counter = Counter()
+    for row in summary.to_dict("records"):
+        name = _id_str(row.get(key))
+        if name is None:
+            continue
+        count = row.get("count")
+        counter[name] += 0 if _is_null(count) else int(count)
+    return [
+        {"group_name": name, "count": count}
+        for name, count in sorted(counter.items(),
+                                  key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+
+def fetch_huaweicloud_resource_inventory(
+    ak: str,
+    sk: str,
+    *,
+    page_size: int = 200,
+    sleep_time: float = 0,
+) -> Dict[str, Any]:
+    """拉取华为云 RMS 资源概览 + 全量明细（全 sync、一个客户端对象）。
+
+    summary 是服务端独立概览（CollectAllResourcesSummary），与明细是两次
+    独立请求，因此 expected_total 校验有效（不同于腾讯的本地聚合概览）。
+    RMS 非 400 失败时 CID 打印后容错返回空/部分，由任务层一致性校验兜底：
+    概览有数而明细为 0 → failed，明显偏少 → partial。
+
+    Returns:
+        {'by_type': [...], 'by_region': [...], 'expected_total': int|None,
+         'rows': [归一化资源行]}
+        by_type/by_region 由 summary 平表聚合（count 降序）；expected_total
+        为 summary 计数总和（summary 为空 → None）；rows 用的是
+        fetch_instance_info 返回值（铁律 1），resource_id 为空的脏行已剔除。
+    """
+    from cloudinstancehandler.hwyun.RMS import RMS as HuaweiRMS
+
+    client = HuaweiRMS(ak, sk)
+    summary = client.fetch_resources_summary(region_id="cn-north-4")
+    # summary 已缓存在客户端对象上，fetch_instance_info 不会重复拉概览
+    records = client.fetch_instance_info(limit=page_size, sleep_time=sleep_time)
+
+    rows = [
+        norm for norm in (_huaweicloud_normalize_resource(r) for r in (records or []))
+        if norm["resource_id"]
+    ]
+    by_type = _huaweicloud_summary_counts(summary, "provider_type")
+    expected_total = (
+        sum(item["count"] for item in by_type) if by_type else None)
+    return {
+        "by_type": by_type,
+        "by_region": _huaweicloud_summary_counts(summary, "region_id"),
+        "expected_total": expected_total,
+        "rows": rows,
+    }
+
 
 def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any]:
     """资源清单统一入口（provider 分发）。"""
@@ -660,6 +763,8 @@ def fetch_resource_inventory(provider: str, ak: str, sk: str, **kwargs) -> Dict[
         return fetch_volcengine_resource_inventory(ak, sk, **kwargs)
     if provider == "tencentcloud":
         return fetch_tencentcloud_resource_inventory(ak, sk, **kwargs)
+    if provider == "huaweicloud":
+        return fetch_huaweicloud_resource_inventory(ak, sk, **kwargs)
     raise _unsupported("resource inventory sync", provider)
 
 
@@ -748,6 +853,150 @@ def fetch_aliyun_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     return {"rules": rules, "associations": _aliyun_normalize_associations(assoc_df)}
 
 
+def _huaweicloud_normalize_rule(r: Dict[str, Any], region_id: str) -> Dict[str, Any]:
+    return {
+        "alarm_id": _id_str(r.get("alarm_id")),
+        "alarm_name": _clean(r.get("name")),
+        "namespace": _clean(r.get("namespace")),     # 如 SYS.ECS
+        "product_category": None,                    # 华为无产品类目字段
+        "enabled": _to_bool(r.get("enabled")),
+        "rule_type_raw": _clean(r.get("type")),      # ALL_INSTANCE / RESOURCE_GROUP 等
+        "regions": [region_id],                      # 逐地域调用时注入来源地域
+        "raw": r,
+    }
+
+
+def _huaweicloud_normalize_associations(df) -> List[Dict[str, Any]]:
+    """华为 CES 规则×资源合并表 → 平台关联行（全部补 INSTANCE）。
+
+    CID 合并表左表是资源侧，只保留有绑定资源的规则；本层对每行补
+    scope=INSTANCE。merged 行带规则侧 namespace 列，直取。resource_id 为空
+    的展开行（理论不该有：left join 后 value 缺失）跳过。华为展开行是规则
+    字段副本，规则表已存 raw_json，关联行不存 raw（同阿里先例）。去重键
+    (alarm_id, resource_id)——华为无 TAG/GROUP 展开列。
+    """
+    if df is None or df.empty:
+        return []
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for row in df.to_dict("records"):
+        alarm_id = _id_str(row.get("alarm_id"))
+        resource_id = _id_str(row.get("resource_id"))
+        if alarm_id is None or resource_id is None:
+            continue
+        key = (alarm_id, resource_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "alarm_id": alarm_id,
+            "resource_id": resource_id,
+            "scope": SCOPE_INSTANCE,
+            "namespace": _clean(row.get("namespace")),
+            "tag_key": None, "tag_value": None,
+            "instance_group_id": None, "object_region": None,
+            "policy_regions": None,
+            "raw": None,
+        })
+    return out
+
+
+def _huaweicloud_synthesize_scope_rows(
+        rules: List[Dict[str, Any]],
+        associations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """回读规则清单合成 ALL/GROUP scope 行，防海量误报。
+
+    CID 展开表无关联资源的规则整行消失，而华为规则 type 枚举中
+    ALL_INSTANCE（对该类型全部实例生效）与 RESOURCE_GROUP（资源组绑定）
+    往往没有展开行：若不合成，ALL_INSTANCE 覆盖的全部资源会被扫描误判为
+    UNCOVERED。规则：
+    - rule_type_raw == 'ALL_INSTANCE' → 合成一行 scope=ALL（namespace 供
+      类型映射判定）；
+    - rule_type_raw == 'RESOURCE_GROUP' 且该 alarm_id 在展开行中没有任何行
+      → 合成一行 scope=GROUP。GROUP 判定只依赖 namespace 类型映射，
+      instance_group_id 仅展示用，华为规则记录无资源组 id 字段时置 None。
+    合成行与展开行合并返回；普通 type 不合成。
+    """
+    assoc_alarm_ids = {
+        row.get("alarm_id") for row in associations if row.get("alarm_id")}
+    synthesized: List[Dict[str, Any]] = []
+    seen = set()
+    for rule in rules:
+        alarm_id = rule.get("alarm_id")
+        if alarm_id is None:
+            continue
+        rule_type = rule.get("rule_type_raw")
+        rule_type = str(rule_type).strip().upper() if rule_type is not None else None
+        if rule_type == "ALL_INSTANCE":
+            scope = SCOPE_ALL
+        elif rule_type == "RESOURCE_GROUP" and alarm_id not in assoc_alarm_ids:
+            scope = SCOPE_GROUP
+        else:
+            continue
+        key = (alarm_id, scope)
+        if key in seen:
+            continue
+        seen.add(key)
+        synthesized.append({
+            "alarm_id": alarm_id,
+            "resource_id": None,
+            "scope": scope,
+            "namespace": rule.get("namespace"),
+            "tag_key": None, "tag_value": None,
+            "instance_group_id": None, "object_region": None,
+            "policy_regions": None,
+            "raw": None,
+        })
+    return list(associations) + synthesized
+
+
+def fetch_huaweicloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
+                                 sleep_time: float = 0,
+                                 regions: Optional[List[str]] = None) -> Dict[str, Any]:
+    """拉取华为云 CES 告警规则清单 + 关联展开（逐地域规则、账号级展开）。
+
+    华为规则按地域管理：regions 必须是非空地域列表（调用方从该账号 active
+    资产的地域清单生成并剔除 'global'），缺失/为空抛 ValidationError。
+    逐地域调 fetch_alarm_rules（CID 内部累积进同一客户端，铁律 3：客户端只
+    新建一次），返回值自行归一化并注入来源地域。全部规则累积后再调一次
+    fetch_alarms_associated_resources（N+1 逐规则，间隔下限 0.2 秒防限流，
+    同腾讯先例）。展开行补 INSTANCE，再回读规则清单合成 ALL/GROUP 行。
+    参数级错误（400）CID 直接 raise；其余错误容错返回已收集部分（0 规则由
+    service 层 warning 兜底）。
+    """
+    if not regions:
+        raise ValidationError(
+            "regions is required for huaweicloud alarm rule sync "
+            "(alarm rules are managed per region and the region list comes from "
+            "the account's active assets)")
+    # 去重保序，兼容调用方传入重复/null 项
+    region_list = []
+    for region in regions:
+        rid = _id_str(region)
+        if rid and rid not in region_list:
+            region_list.append(rid)
+
+    from cloudinstancehandler.hwyun.CES import CES as HuaweiCES
+
+    client = HuaweiCES(ak, sk)
+    rules: List[Dict[str, Any]] = []
+    for region in region_list:
+        records = client.fetch_alarm_rules(region_id=region, limit=page_size)
+        rules.extend(
+            norm for norm in
+            (_huaweicloud_normalize_rule(r, region) for r in (records or []))
+            if norm["alarm_id"]
+        )
+    assoc_df = client.fetch_alarms_associated_resources(
+        limit=page_size, sleep_time=max(sleep_time, 0.2))
+
+    associations = _huaweicloud_normalize_associations(assoc_df)
+    return {
+        "rules": rules,
+        "associations": _huaweicloud_synthesize_scope_rows(rules, associations),
+    }
+
+
 def fetch_alarm_data(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any]:
     """告警规则同步统一入口（provider 分发）。"""
     if provider == "aliyun":
@@ -756,4 +1005,6 @@ def fetch_alarm_data(provider: str, ak: str, sk: str, **kwargs) -> Dict[str, Any
         return fetch_volcengine_alarm_data(ak, sk, **kwargs)
     if provider == "tencentcloud":
         return fetch_tencentcloud_alarm_data(ak, sk, **kwargs)
+    if provider == "huaweicloud":
+        return fetch_huaweicloud_alarm_data(ak, sk, **kwargs)
     raise _unsupported("alarm rule sync", provider, ALARM_SYNC_SUPPORTED_PROVIDERS)

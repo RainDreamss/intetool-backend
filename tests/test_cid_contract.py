@@ -14,6 +14,8 @@ import inspect
 from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
 from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
+from cloudinstancehandler.hwyun.CES import CES as HuaweiCES
+from cloudinstancehandler.hwyun.RMS import RMS as HuaweiRMS
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
 from cloudinstancehandler.tencentcloud.Monitor import Monitor as TencentMonitor
 from cloudinstancehandler.tencentcloud.Resource import Resource as TencentResource
@@ -94,3 +96,12 @@ def test_tencentcloud_kwargs():
     _bind(TencentResource.fetch_instance_info, page_size=100, sleep_time=2)
     _bind(TencentMonitor.fetch_alarm_rules, page_size=100)
     _bind(TencentMonitor.fetch_alarms_associated_resources, limit=100, sleep_time=0.2)
+
+
+def test_huaweicloud_kwargs():
+    # cid_data_service：RMS 概览（全局服务，接入地域默认 cn-north-4）+ 明细
+    # （不传 region_id，走默认）+ CES 规则清单与同步 N+1 展开
+    _bind(HuaweiRMS.fetch_resources_summary, region_id="cn-north-4")
+    _bind(HuaweiRMS.fetch_instance_info, limit=200, sleep_time=0)
+    _bind(HuaweiCES.fetch_alarm_rules, region_id="cn-north-4", limit=100)
+    _bind(HuaweiCES.fetch_alarms_associated_resources, limit=100, sleep_time=0.2)

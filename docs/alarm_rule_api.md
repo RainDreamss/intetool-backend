@@ -5,10 +5,11 @@
 > （`/api/scans`，规划中）的输入数据。规则数据 per 账号**整替更新**（每次成功
 > 同步覆盖旧数据，不留历史版本；历史计数在同步记录里）。
 >
-> **交付节奏**：当前支持 **阿里云（aliyun）**（CMS）、**火山引擎（volcengine）**
-> （VolcObserve）与 **腾讯云（tencentcloud）**（Monitor）；阿里/火山账号级一次
-> 拉全、关联展开为本地解析无 N+1，腾讯为同步 N+1 展开；华为逐云交付（未支持的
-> provider 发起同步返回 400，查询类接口不受影响）。
+> **交付节奏**：四云已齐，支持 **阿里云（aliyun）**（CMS）、**火山引擎
+> （volcengine）**（VolcObserve）、**腾讯云（tencentcloud）**（Monitor）与
+> **华为云（huaweicloud）**（CES）；阿里/火山账号级一次拉全、关联展开为本地
+> 解析无 N+1，腾讯/华为为同步 N+1 展开。未知 provider 发起同步仍返回 400，
+> 查询类接口不受影响。
 
 ---
 
@@ -33,7 +34,7 @@
 | scope | 含义 | resource_id |
 |-------|------|-------------|
 | `INSTANCE` | 显式绑定到具体资源 | 有值 |
-| `ALL` | 对全部同类资源生效（阿里 Resources/Dimensions 均空；腾讯 IsBindAll / IsDefault） | null |
+| `ALL` | 对全部同类资源生效（阿里 Resources/Dimensions 均空；腾讯 IsBindAll / IsDefault；华为 ALL_INSTANCE 合成行） | null |
 | `TAG` | 标签绑定（腾讯，疑似覆盖） | null |
 | `GROUP` | 实例分组/资源组绑定（腾讯/华为，疑似覆盖） | null |
 | `GLOBAL_DIMENSION` | 火山全局规则展开行（扫描判定忽略） | null |
@@ -52,7 +53,7 @@
 
 | HTTP 状态 | `code` | 触发场景 |
 |-----------|--------|----------|
-| 400 | `Validation_Error` | provider 暂不支持；请求体缺必填 |
+| 400 | `Validation_Error` | 未知 provider（四云已齐，仍是 400）；华为账号未完成资产同步（无地域清单）；请求体缺必填 |
 | 401 | `Missing_Token` / `Invalid_Token` | 未携带 / 无效 Token |
 | 403 | `Insufficient_Permissions` | 角色不足（发起/取消需 admin/oper） |
 | 404 | `Resource_Not_Found` | 账号 / 同步任务不存在 |
@@ -93,6 +94,32 @@
 > 默认策略（IsDefault）与绑定全部（IsBindAll）统一展开为 `ALL`（CID v2.1.1 已
 > 修复默认策略调绑定对象接口报 MissingParameter 的问题）。`ALL` 判定同时受策略
 > 覆盖地域数组约束：资源地域不在数组内则不视为已覆盖。
+
+### 华为云前置条件与 scope 合成
+
+- **规则按地域管理，地域清单来自已同步资产**：华为 CES 告警规则逐地域管理，
+  平台把该账号 **active 资产的地域清单（剔除 `global`）** 作为抓取地域列表，
+  因此**规则同步前必须先完成资产同步**（`POST /api/resources/sync`）。资产未
+  同步或地域清单为空时，发起规则同步返回 400（中文提示"请先完成资产同步"），
+  不会创建任务行。任务执行时会再取一次地域清单，避免发起与执行之间资产变化。
+- 每条规则落库的 `regions` 为 `[规则所在地域]`（逐地域调用时注入）。
+- 关联展开为**同步 N+1**（逐规则调 `ListAlarmRuleResources`），平台强制展开
+  间隔 **≥0.2 秒**做限流保护（`sleep_seconds` 传更小值也按 0.2 执行）。
+- **ALL_INSTANCE / RESOURCE_GROUP 合成行（防海量误报）**：CID 展开表只保留有
+  绑定资源的规则，无关联资源的规则整行消失，且华为展开表没有 scope 列。
+  平台回读规则清单合成 scope 行：
+  - `type=ALL_INSTANCE` → 合成 `scope=ALL` 行（`resource_id=null`），扫描按
+    Namespace 经映射表判定（如 `SYS.ECS` ↔ `ecs.%`），否则该类全部资源会被
+    误报为未配置告警；
+  - `type=RESOURCE_GROUP` 且该规则在展开表中没有任何行 → 合成 `scope=GROUP`
+    行（扫描判 SUSPECTED_COVERED）。GROUP 判定只依赖 Namespace 类型映射，
+    `instance_group_id` 仅展示用，华为规则记录无资源组 id 时为 null。
+  - 其余规则类型不合成；有展开行的 RESOURCE_GROUP 规则不做 GROUP 合成。
+- ⚠️ **残留验证项**：华为测试账号当前无存量告警规则，CID 侧"规则×资源展开"
+  仅有构造数据验证（RMS 概览与明细、CES 规则清单为真实实测）。有存量规则的
+  账号首次同步后需核对展开行与合成行是否与云控制台一致。
+- 参数级错误（400）会直接失败；其余错误返回已收集部分，0 规则沿用既有
+  `warning` 兜底。
 
 ---
 

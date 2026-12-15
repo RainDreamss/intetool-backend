@@ -5,9 +5,9 @@
 > 前端提供各账号的云资源清单页，「刷新资产」触发后台同步任务，资产落库后供浏览、
 > 筛选与后续告警规则扫描使用。
 >
-> **交付节奏**：当前支持 **阿里云（aliyun）**、**火山引擎（volcengine）** 与
-> **腾讯云（tencentcloud）**；华为逐云交付（未支持的 provider 发起同步返回 400，
-> 查询类接口不受影响）。
+> **交付节奏**：四云已齐，支持 **阿里云（aliyun）**、**火山引擎（volcengine）**、
+> **腾讯云（tencentcloud）** 与 **华为云（huaweicloud）**；未知 provider 发起
+> 同步仍返回 400，查询类接口不受影响。
 
 ---
 
@@ -44,7 +44,7 @@
 
 | HTTP 状态 | `code` | 触发场景 |
 |-----------|--------|----------|
-| 400 | `Validation_Error` | provider 暂不支持；请求体缺必填；阿里云资源中心未开通/初始化中；火山引擎资源中心未开通 |
+| 400 | `Validation_Error` | 未知 provider（四云已齐，仍是 400）；请求体缺必填；阿里云资源中心未开通/初始化中；火山引擎资源中心未开通 |
 | 401 | `Missing_Token` / `Invalid_Token` | 未携带 / 无效 Token |
 | 403 | `Insufficient_Permissions` | 角色不足（发起/取消同步需 admin/oper） |
 | 404 | `Resource_Not_Found` | 账号 / 同步任务不存在 |
@@ -85,6 +85,24 @@
   `null`，因此**没有 `partial` 状态**——`fetched=0` 一律判 `failed`（可疑），
   `fetched>0` 判 `success`。校验强度弱于阿里/火山：`failed` 时请重点检查
   cloudrc 开通状态与资源中心只读授权。
+
+### 华为云前置条件
+
+- **无开通前置**：华为 RMS（资源管理服务）是**全局服务**（GlobalCredentials，
+  接入地域默认 `cn-north-4`），没有需要一次性开通的资源中心开关，平台不做
+  前置探测。
+- `fetch_resources_summary` 是**服务端独立概览**（CollectAllResourcesSummary，
+  provider→type→region 计数），与明细是两次独立请求，因此 `expected_total`
+  校验有效，`partial` 语义与阿里/火山一致。RMS 非 400 失败时 CID 打印后容错
+  返回空/部分结果，由一致性校验兜底（概览有数而明细为 0 → `failed`，明显
+  偏少 → `partial`）。
+- **全局资源 region 为 `global`**：IAM 等全局资源的 `region_id` 为 `global`，
+  平台原样入库（不参与告警规则的地域清单，见
+  [alarm_rule_api.md](./alarm_rule_api.md)）。
+- **cdn.domains 的 id/name 对调适配**：CID 观察到 `cdn.domains` 的 id/name
+  返回不统一，沿老脚本语义对调后落库（`resource_id` 取 name 字段）。该方
+  向尚无真实华为账号验证，属**残留验证项**，首次真实同步后需复核。
+- 建议授予 RMS 只读权限；清单只包含调用者有权限读取的资源（同阿里/火山）。
 
 ---
 
