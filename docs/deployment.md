@@ -30,10 +30,10 @@ unit 文件为 `script/intetool.service`，gunicorn 生产同构入口（`--work
 ```bash
 sudo systemctl start intetool      # 测试时启动（Wants=mysql.service 连带拉起 mysql 测试库）
 curl http://127.0.0.1:5000/health  # 验证（返回统一响应外壳即正常）
-sudo systemctl stop intetool       # 测试完停止（PartOf 耦合连带停 mysql）
+sudo systemctl stop intetool       # 停止（PartOf 耦合连带停 mysql）；共同开发期服务常驻，stop 仅由维护者统一操作
 ```
 
-- **未 enable，不随开机自启**（约定：仅测试时手动 start）
+- **未 enable，不随开机自启**（约定：需要时手动 start / restart；多人或多 agent 共同开发期服务保持常驻，各会话不 stop，停止由维护者统一操作，避免误停他人正在使用的共享服务）
 - 监听地址来自统一配置：unit 内 `--bind "${SERVER_HOST}:${SERVER_PORT}"`，`Environment=` 提供默认值 `0.0.0.0:5000`，`.env` 中的值优先。局域网可访问；gunicorn 不暴露 werkzeug 调试器
 - **mysql 同起同停**：起靠 unit 的 `Wants/After=mysql.service`；停靠 mysql 侧 drop-in `PartOf=intetool.service`（`script/mysql-intetool-coupling.conf`，安装命令见该文件头）。前提：mysql 为本服务专用测试库，若另有独立用途请移除 drop-in
 - gunicorn **无热重载**：日常开发用 `python run.py`；本服务用于联调与生产同构验证。`--timeout 120` 防带宽查询超默认 30s 被杀 worker
