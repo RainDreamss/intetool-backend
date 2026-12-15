@@ -129,10 +129,11 @@ def run_scan(client, headers, account=ACCT, profile_id=None, scope=None,
     pytest.fail(f'scan #{scan_id} did not finish within {timeout}s')
 
 
-def create_profile(client, headers, config, name='p-test', account=ACCT):
+def create_profile(client, headers, config, name='p-test', account=ACCT,
+                   is_active=True):
     resp = client.post('/api/scan-profiles', json={
         'name': name, 'provider': PROVIDER, 'account_en_name': account,
-        'config': config}, headers=headers)
+        'config': config, 'is_active': is_active}, headers=headers)
     assert resp.status_code == 201, resp.get_json()
     return resp.get_json()['data']['id']
 
@@ -518,6 +519,83 @@ def test_profile_auto_resolution_order(app, client, admin_headers, accounts):
     scan = run_scan(client, admin_headers)
     assert scan['profile_id'] == pid_account      # 账号级胜出（空配置，不过滤）
     assert scan['stats']['total_filtered'] == 1
+
+
+# ---------------------------------------------------------------------------
+# profile 生效解析端点（GET /api/scan-profiles/resolve）
+# ---------------------------------------------------------------------------
+
+def get_resolved(client, headers, account=ACCT):
+    url = '/api/scan-profiles/resolve'
+    if account is not None:
+        url += f'?account={account}'
+    return client.get(url, headers=headers)
+
+
+def test_resolve_profile_provider_default(client, admin_headers, accounts):
+    """只有云级默认 active：source=provider_default，resolved 无归属账号。"""
+    pid = create_profile(client, admin_headers, {'regions_excluded': ['cn-beijing']},
+                         name='cloud-default', account=None)
+    data = get_resolved(client, admin_headers).get_json()['data']
+    assert data['account_en_name'] == ACCT
+    assert data['provider'] == PROVIDER
+    assert data['source'] == 'provider_default'
+    assert data['resolved']['id'] == pid
+    assert data['resolved']['account_en_name'] is None
+
+
+def test_resolve_profile_account_wins_over_default(client, admin_headers, accounts):
+    """账号级 active + 云级默认并存：账号级优先。"""
+    create_profile(client, admin_headers, {}, name='cloud-default', account=None)
+    pid_account = create_profile(client, admin_headers, {}, name='account-level')
+    data = get_resolved(client, admin_headers).get_json()['data']
+    assert data['source'] == 'account'
+    assert data['resolved']['id'] == pid_account
+    assert data['resolved']['account_en_name'] == ACCT
+
+
+def test_resolve_profile_skips_inactive_account_level(client, admin_headers, accounts):
+    """账号级存在但 is_active=false：回落到云级默认。"""
+    create_profile(client, admin_headers, {}, name='account-off', is_active=False)
+    pid_default = create_profile(client, admin_headers, {}, name='cloud-default',
+                                 account=None)
+    data = get_resolved(client, admin_headers).get_json()['data']
+    assert data['source'] == 'provider_default'
+    assert data['resolved']['id'] == pid_default
+
+
+def test_resolve_profile_empty(client, admin_headers, accounts):
+    """两层都无配置：resolved=null，source=none。"""
+    data = get_resolved(client, admin_headers).get_json()['data']
+    assert data['resolved'] is None
+    assert data['source'] == 'none'
+
+
+def test_resolve_profile_unknown_account_404(client, admin_headers, accounts):
+    resp = get_resolved(client, admin_headers, account='pytest-no-such-account')
+    assert resp.status_code == 404
+    assert resp.get_json()['code'] == 'Resource_Not_Found'
+
+
+def test_resolve_profile_requires_account_param(client, admin_headers, accounts):
+    assert get_resolved(client, admin_headers, account=None).status_code == 400
+    assert client.get('/api/scan-profiles/resolve?account=',
+                      headers=admin_headers).status_code == 400
+
+
+def test_resolve_profile_picks_earliest_account_level(client, admin_headers, accounts):
+    """多个账号级 active：按 id 取最早（对齐 ScanProfileDAO.resolve）。"""
+    pid_earliest = create_profile(client, admin_headers, {}, name='account-first')
+    create_profile(client, admin_headers, {}, name='account-second')
+    data = get_resolved(client, admin_headers).get_json()['data']
+    assert data['source'] == 'account'
+    assert data['resolved']['id'] == pid_earliest
+
+
+def test_resolve_profile_auth_and_role(client, admin_headers, user_headers, accounts):
+    """无 token 401；普通 user 只读 200。"""
+    assert client.get('/api/scan-profiles/resolve?account=' + ACCT).status_code == 401
+    assert get_resolved(client, user_headers).status_code == 200
 
 
 def test_ns_type_map_seed_and_crud(client, admin_headers, user_headers, accounts):

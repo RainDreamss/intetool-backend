@@ -90,6 +90,18 @@ class ScanProfileResponse(BaseModel):
     updated_at: OptionalUTCDatetime = None
 
 
+class ScanProfileResolveQuery(BaseModel):
+    account: str = Field(..., min_length=1, max_length=100)
+
+
+class ScanProfileResolveResponse(BaseModel):
+    """账号当前生效 profile 的显式解析结果（同自动解析链，只读）。"""
+    account_en_name: str
+    provider: str
+    resolved: Optional[ScanProfileResponse] = None
+    source: Literal['account', 'provider_default', 'none']
+
+
 # 模式 × 字段矩阵：字段「携带」= 值非 None 且非空（空列表 / 空串视为未提供）。
 # all 不消费任何条件字段；filtered 按条件筛选并支持例外项；selected 按显式 id
 # 并在其基础上扣减例外项。excluded_resource_ids 对 filtered/selected 两模式生效。

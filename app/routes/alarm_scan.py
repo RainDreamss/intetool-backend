@@ -14,6 +14,7 @@ from app.schemas.alarm_scan_schema import (FindingListQuery,
                                            NsTypeMapUpdateRequest, ScanExportQuery,
                                            ScanListQuery, ScanProfileListQuery,
                                            ScanProfileCreateRequest,
+                                           ScanProfileResolveQuery,
                                            ScanProfileUpdateRequest,
                                            ScanScheduleCreateRequest,
                                            ScanScheduleListQuery,
@@ -132,6 +133,15 @@ def list_profiles():
         page=query.page, per_page=query.per_page)
     return api_response_pagination(items=items, total=total,
                                    page=query.page, per_page=query.per_page)
+
+
+@bp.route('/scan-profiles/resolve', methods=['GET'])
+@require_auth
+def resolve_profile():
+    """账号当前实际生效的 profile 及来源（只读，同自动解析链）。"""
+    query = ScanProfileResolveQuery(**request.args)
+    result = AlarmScanService.resolve_profile_for_account(query.account)
+    return api_response(data=result.model_dump(mode="json"))
 
 
 @bp.route('/scan-profiles', methods=['POST'])

@@ -247,6 +247,7 @@ finding 行字段：
 老脚本硬编码业务过滤规则的平台化：per 云 + 账号的 JSON 配置。
 
 - `GET /api/scan-profiles?provider=&account=&page=&per_page=` —— 列表（全角色）
+- `GET /api/scan-profiles/resolve?account=<en_name>` —— 账号当前生效 profile 及来源（全角色）
 - `POST /api/scan-profiles` —— 创建（admin，201）
 - `PUT /api/scan-profiles/<id>` —— 更新 name/config/is_active（admin；config 整体替换）
 - `DELETE /api/scan-profiles/<id>` —— 删除（admin）
@@ -273,6 +274,37 @@ finding 行字段：
 如 `ark-auto-*`）、`name_prefixes_excluded`、`types_covered_by_global_rules`、
 `require_rule_enabled`（bool）、`show_limit_per_type`（int，1-500）；各字段类型与
 默认值见下方 config 结构表。
+
+### 生效解析（`GET /api/scan-profiles/resolve`）
+
+只读端点，显式返回「账号 X 当前实际生效哪个 profile、来自哪一层」，供前端展示。
+权限 `@require_auth`（全角色）。
+
+- 入参：`account` 必填（query string，账号 `en_name`）。缺参或空串返回 400；
+  账号不存在返回 404（`Resource_Not_Found`）。
+- 解析链与扫描同源：手动扫描 / 定时计划在 `profile_id` 为空时走
+  `AlarmScanService.resolve_profile` 的自动解析（账号级 active 按 id 最早 →
+  云级默认 active 按 id 最早 → 空配置），本端点直接复用该路径，不另立规则。
+- 响应 `data`：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `account_en_name` | string | 查询的账号 |
+| `provider` | string | 账号所属云厂商 |
+| `resolved` | object \| null | 生效 profile（结构同上方列表行）；`null` = 解析到空配置 |
+| `source` | string | 来源：`account`（账号级）/ `provider_default`（云级默认）/ `none`（无配置） |
+
+`source` 语义：`resolved.account_en_name` 非空 → `account`；为 `null` →
+`provider_default`；`resolved` 为 `null` → `none`。
+
+```json
+{
+  "account_en_name": "aliyun-demo",
+  "provider": "aliyun",
+  "resolved": { "id": 12, "name": "prod-aliyun-default", "account_en_name": null, "...": "..." },
+  "source": "provider_default"
+}
+```
 
 ### 创建请求
 

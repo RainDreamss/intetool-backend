@@ -37,6 +37,7 @@ from app.schemas.alarm_scan_schema import (NsTypeMapCreateRequest,
                                            NsTypeMapUpdateRequest,
                                            ScanFindingResponse,
                                            ScanProfileCreateRequest,
+                                           ScanProfileResolveResponse,
                                            ScanProfileResponse,
                                            ScanProfileUpdateRequest,
                                            ScanResponse, ScanScheduleCreateRequest,
@@ -202,6 +203,32 @@ class AlarmScanService:
             config = json.loads(profile.config_json) if profile.config_json else {}
             return profile.id, config
         return None, {}
+
+    @classmethod
+    def resolve_profile_for_account(cls, account_en_name: str) -> ScanProfileResolveResponse:
+        """该账号当前实际生效的 profile 及来源（只读展示，与自动解析链同源）。
+
+        直接复用 resolve_profile(profile_id=None)：账号级 active（id 最早）→
+        云级默认 active（id 最早）→ 无配置。手动扫描/定时计划在 profile_id 为空
+        时走的是同一路径。
+        """
+        account = CloudAccountDAO.get_by_en_name(account_en_name)
+        if not account:
+            raise ResourceNotFoundError("CloudAccount", account_en_name)
+        resolved_id, _cfg = cls.resolve_profile(account.cloud_provider, account_en_name, None)
+        profile = ScanProfileDAO.get_by_id(resolved_id) if resolved_id is not None else None
+        if profile is None:
+            source = 'none'
+        elif profile.account_en_name:
+            source = 'account'
+        else:
+            source = 'provider_default'
+        return ScanProfileResolveResponse(
+            account_en_name=account_en_name,
+            provider=account.cloud_provider,
+            resolved=(ScanProfileResponse(**ScanProfileDAO.serialize(profile))
+                      if profile else None),
+            source=source)
 
     # ------------------------------------------------------------------
     # 发起扫描（请求线程）
