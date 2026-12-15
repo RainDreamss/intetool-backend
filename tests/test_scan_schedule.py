@@ -156,6 +156,17 @@ def test_create_schedule_success_and_validation(client, admin_headers, accounts)
     assert bad_profile.get_json()['code'] == 'Validation_Error'
 
 
+def test_create_schedule_rejects_invalid_scope_combination(client, admin_headers, accounts):
+    """scope 复用同一 ScanScope 校验：非法模式×字段组合同样 400。"""
+    resp = client.post('/api/scan-schedules', json={
+        'account': ACCT, 'interval_minutes': 60,
+        'scope': {'mode': 'all', 'keyword': 'web'}}, headers=admin_headers)
+    assert resp.status_code == 400, resp.get_json()
+    body = resp.get_json()
+    assert body['code'] == 'Validation_Error'
+    assert any('scope' in err['message'] for err in body['data']['errors'])
+
+
 def test_list_filter_update_delete(client, admin_headers, oper_headers, accounts):
     first = client.post('/api/scan-schedules', json={
         'account': ACCT, 'interval_minutes': 30}, headers=admin_headers)

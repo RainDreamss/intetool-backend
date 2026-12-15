@@ -90,8 +90,36 @@ class ScanProfileResponse(BaseModel):
     updated_at: OptionalUTCDatetime = None
 
 
+# 模式 × 字段矩阵：字段「携带」= 值非 None 且非空（空列表 / 空串视为未提供）。
+# all 不消费任何条件字段；filtered 按条件筛选并支持例外项；selected 按显式 id
+# 并在其基础上扣减例外项。excluded_resource_ids 对 filtered/selected 两模式生效。
+_MODE_ALLOWED_FIELDS = {
+    'all': frozenset(),
+    'filtered': frozenset({'resource_types', 'regions', 'keyword',
+                           'excluded_resource_ids'}),
+    'selected': frozenset({'resource_ids', 'excluded_resource_ids'}),
+}
+_SCOPE_CONDITION_FIELDS = ('resource_types', 'regions', 'keyword',
+                           'resource_ids', 'excluded_resource_ids')
+
+
+def _is_provided(value):
+    """空值（None / 空列表 / 空串）一律视为未提供条件。"""
+    return value is not None and value != '' and value != []
+
+
 class ScanScope(BaseModel):
-    """扫描范围：all=全量 / filtered=存筛选条件（万级全选） / selected=显式 id。"""
+    """扫描范围：all=全量 / filtered=存筛选条件（万级全选） / selected=显式 id。
+
+    各模式消费与禁用的字段（携带=值非空，空值视为未提供）：
+      - all：不消费任何条件字段；携带任一条件字段返回 400；
+      - filtered：消费 resource_types / regions / keyword / excluded_resource_ids；
+        禁止 resource_ids；
+      - selected：必须携带非空 resource_ids，消费 excluded_resource_ids；
+        禁止 resource_types / regions / keyword。
+
+    excluded_resource_ids 在 filtered 与 selected 下均作为例外项扣减候选集。
+    """
     mode: Literal['all', 'filtered', 'selected'] = 'all'
     resource_types: Optional[List[str]] = Field(default=None, max_length=1000)
     regions: Optional[List[str]] = Field(default=None, max_length=200)
@@ -100,9 +128,15 @@ class ScanScope(BaseModel):
     excluded_resource_ids: Optional[List[str]] = Field(default=None, max_length=1000)
 
     @model_validator(mode='after')
-    def _check_selected_ids(self):
+    def _check_mode_fields(self):
         if self.mode == 'selected' and not self.resource_ids:
             raise ValueError("scope.mode='selected' requires non-empty resource_ids")
+        allowed = _MODE_ALLOWED_FIELDS[self.mode]
+        for name in _SCOPE_CONDITION_FIELDS:
+            if name in allowed or not _is_provided(getattr(self, name)):
+                continue
+            raise ValueError(
+                f"scope field '{name}' is not allowed when mode='{self.mode}'")
         return self
 
 

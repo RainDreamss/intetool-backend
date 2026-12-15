@@ -679,9 +679,11 @@ def _build_filter_conditions(account_en_name: str, cfg: Dict[str, Any],
                 CloudResource.resource_name.like(like, escape='\\')))
     elif scope_mode == "selected":
         conds.append(CloudResource.resource_id.in_(scope.get("resource_ids") or []))
-        excluded = scope.get("excluded_resource_ids") or []
-        if excluded:
-            conds.append(CloudResource.resource_id.notin_(excluded))
+    # 例外项对 filtered/selected 两模式生效（all 模式携带已被 schemas 层 400 拦截）。
+    # resource_id 列 NOT NULL，notin_ 无需 NULL 安全包装（区别于上方可空列的排除条件）
+    excluded = scope.get("excluded_resource_ids") or []
+    if excluded:
+        conds.append(CloudResource.resource_id.notin_(excluded))
     return conds
 
 

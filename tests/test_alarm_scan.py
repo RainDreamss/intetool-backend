@@ -20,6 +20,7 @@ from app.dao.cloud_account_dao import CloudAccountDAO
 from app.models.alarm_rule import AlarmRuleSync
 from app.models.alarm_scan import Scan
 from app.models.cloud_resource import CloudResource, ResourceSync
+from app.schemas.alarm_scan_schema import ScanScope
 from app.services.alarm_scan_service import _like_pattern_to_fnmatch
 from tests.conftest import login
 
@@ -337,6 +338,66 @@ def test_scope_selected_and_filtered(app, client, admin_headers, accounts):
 def test_scope_selected_requires_ids(client, admin_headers, accounts):
     body = run_scan(client, admin_headers, scope={'mode': 'selected'}, expect=400)
     assert body['code'] in ('Validation_Error',)
+
+
+def test_scope_filtered_applies_excluded_resource_ids(app, client, admin_headers, accounts):
+    """filtered 是「跨页全选」载体，例外项必须从其筛出集合中扣减。"""
+    seed_resources(app, [
+        {'resource_id': 'i-a'}, {'resource_id': 'i-b'}, {'resource_id': 'i-c'},
+        {'resource_id': 'oss-d', 'resource_type': OSS}])
+    seed_rules(app, [], [])
+
+    scan = run_scan(client, admin_headers, scope={
+        'mode': 'filtered', 'resource_types': [ECS],
+        'excluded_resource_ids': ['i-b']})
+    assert scan['stats']['total_filtered'] == 2
+    findings = get_findings(client, admin_headers, scan['id'])
+    assert {f['resource_id'] for f in findings['items']} == {'i-a', 'i-c'}
+
+    # 例外 id 不在 filtered 集合内：候选数不变
+    scan2 = run_scan(client, admin_headers, scope={
+        'mode': 'filtered', 'resource_types': [ECS],
+        'excluded_resource_ids': ['oss-d']})
+    assert scan2['stats']['total_filtered'] == 3
+
+
+def test_scope_mode_field_combination_rejected(client, admin_headers, accounts):
+    """模式×字段组合非法 → 400，错误信息指明 scope 字段。"""
+    cases = [
+        {'mode': 'all', 'excluded_resource_ids': ['i-a']},
+        {'mode': 'all', 'keyword': 'web'},
+        {'mode': 'filtered', 'resource_types': [ECS], 'resource_ids': ['i-a']},
+        {'mode': 'selected', 'resource_ids': ['i-a'], 'keyword': 'web'},
+    ]
+    for scope in cases:
+        body = run_scan(client, admin_headers, scope=scope, expect=400)
+        assert body['code'] == 'Validation_Error', scope
+        assert any('scope' in err['message'] for err in body['data']['errors']), scope
+
+
+def test_scope_empty_values_are_not_provided(app, client, admin_headers, accounts):
+    """空值不算携带：all 带空例外列表、filtered 带空条件都仍合法。"""
+    seed_resources(app, [{'resource_id': 'i-a'}, {'resource_id': 'i-b'}])
+    seed_rules(app, [], [])
+
+    scan = run_scan(client, admin_headers, scope={
+        'mode': 'all', 'excluded_resource_ids': []})
+    assert scan['stats']['total_filtered'] == 2
+    scan2 = run_scan(client, admin_headers, scope={
+        'mode': 'filtered', 'resource_types': [], 'keyword': None})
+    assert scan2['stats']['total_filtered'] == 2
+
+
+def test_scan_scope_legacy_shapes_deserialize():
+    """库内既有 scope_json 反序列化回归：裸形态与空值形态不得报错。"""
+    assert ScanScope(**{'mode': 'all'}).mode == 'all'
+    filtered = ScanScope(**{'mode': 'filtered', 'resource_types': ['x'],
+                            'regions': [], 'keyword': None})
+    assert filtered.resource_types == ['x']
+    assert filtered.regions == []
+    selected = ScanScope(**{'mode': 'selected', 'resource_ids': ['i-a'],
+                            'excluded_resource_ids': []})
+    assert selected.resource_ids == ['i-a']
 
 
 def test_findings_filters(app, client, admin_headers, accounts):

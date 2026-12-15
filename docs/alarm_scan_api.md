@@ -69,15 +69,27 @@
 
 **scope 三种模式**：
 
+| 模式 | 语义 | 允许携带的字段 | 禁止携带的字段 |
+|------|------|----------------|----------------|
+| `all` | 全量（profile 过滤后） | 无 | `resource_types` / `regions` / `keyword` / `resource_ids` / `excluded_resource_ids` |
+| `filtered` | 条件筛选（万级「全选筛选结果」用这个，存条件不存 id） | `resource_types` / `regions` / `keyword` / `excluded_resource_ids` | `resource_ids` |
+| `selected` | 手动勾选（≤1000） | `resource_ids`（必填且非空） / `excluded_resource_ids` | `resource_types` / `regions` / `keyword` |
+
+- 「携带」指字段值非 `null` 且非空（空数组、空串视为未提供）；空值不触发组合校验。
+- 违反上表返回 400 `Validation_Error`，`data.errors` 指明违规字段。
+- `excluded_resource_ids` 适用于 `filtered` 与 `selected`，作为例外项从候选集中扣减；
+  `all` 模式携带返回 400。
+
 ```jsonc
 { "mode": "all" }                                    // 全量（profile 过滤后）
 { "mode": "filtered",                                // 条件筛选（万级"全选筛选结果"用这个，存条件不存 id）
   "resource_types": ["ACS::ECS::Instance"],          // 可选
   "regions": ["cn-hangzhou"],                        // 可选
-  "keyword": "web" }                                 // 可选，id/名称模糊
+  "keyword": "web",                                  // 可选，id/名称模糊
+  "excluded_resource_ids": ["i-bp1fake002"] }        // 可选例外项（跨页全选=filtered+例外）
 { "mode": "selected",                                // 手动勾选（≤1000）
   "resource_ids": ["i-bp1fake001", "i-bp1fake002"],
-  "excluded_resource_ids": ["i-bp1fake002"] }        // 可选例外项（跨页全选=filtered+例外）
+  "excluded_resource_ids": ["i-bp1fake002"] }        // 可选例外项，从勾选集扣减
 ```
 
 ### 响应 data（任务行）
@@ -391,7 +403,7 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 | `enabled` | bool | 是否启用（禁用后 tick 不再触发） |
 | `interval_minutes` | int | 扫描间隔（分钟，5-10080） |
 | `profile_id` | int \| null | null = 触发时自动解析（账号级 active → 云级默认 → 空配置） |
-| `scope` | object \| null | null = 默认 `ScanScope`（`{mode: "all"}`）；结构同发起扫描 |
+| `scope` | object \| null | null = 默认 `ScanScope`（`{mode: "all"}`）；结构同发起扫描，模式×字段校验一致 |
 | `last_run_at` | string \| null | 最近一次**到期尝试**时间（含冲突跳过/失败），UTC ISO 8601 |
 | `last_status` | string \| null | `triggered` / `skipped_in_flight` / `error` |
 | `last_error` | string \| null | 错误摘要（≤500 字符）；成功触发或冲突跳过时清空 |
