@@ -7,6 +7,7 @@ SQLite（任务状态机、upsert、gone 软删、一致性校验、取消、去
 import threading
 import time
 
+import pandas as pd
 import pytest
 
 from app import db
@@ -294,6 +295,64 @@ def test_volcengine_sync_success(client, admin_headers, volcengine_account,
     assert sync['status'] == 'success'
     assert sync['fetched_total'] == 2
     assert sync['expected_total'] == 2
+
+
+def test_volcengine_duplicate_ids_all_persisted(client, admin_headers, volcengine_account,
+                                                monkeypatch):
+    # 真实适配层消歧 + 真实落库链路：假 CID 客户端返回 7 行重复 "default" 明细，
+    # 断言全部落库不按 (account, resource_id) 合并（缺陷实测 19→13 的回归）。
+    # 火山包 __init__ 以同名类覆盖了 Resource 属性，点号 import as 会拿到类，
+    # 必须走 importlib 取真正的子模块。
+    import importlib
+    resource_mod = importlib.import_module(
+        'cloudinstancehandler.volcengine.Resource')
+
+    allowlist_regions = [
+        'ap-southeast-1', 'ap-southeast-3', 'cn-beijing',
+        'cn-guangzhou', 'cn-hongkong', 'cn-shanghai',
+    ]
+    records = [
+        {'resource_id': 'default', 'resource_name': f'kafka-allowlist-{region}',
+         'service': 'Kafka', 'resource_type': 'allowlist', 'region': region}
+        for region in allowlist_regions
+    ] + [
+        {'resource_id': 'default', 'resource_name': 'default-project',
+         'service': 'iam', 'resource_type': 'project', 'region': 'global'},
+        {'resource_id': 'v-fake0001', 'resource_name': 'fake-web-01',
+         'service': 'ecs', 'resource_type': 'Instance', 'region': 'cn-beijing'},
+        {'resource_id': 'v-fake0002', 'resource_name': 'fake-web-02',
+         'service': 'ecs', 'resource_type': 'Instance', 'region': 'cn-shanghai'},
+        {'resource_id': 'v-fake0003', 'resource_name': 'fake-web-03',
+         'service': 'ecs', 'resource_type': 'Instance', 'region': 'cn-guangzhou'},
+    ]
+    total = len(records)
+
+    class FakeResource:
+        def __init__(self, ak, sk):
+            pass
+
+        async def fetch_resource_counts(self, group_by_key=None):
+            return pd.DataFrame([{'group_name': 'fake-group', 'count': total}])
+
+        async def fetch_instance_info(self, page_size=100, sleep_time=2):
+            return records
+
+    monkeypatch.setattr(resource_mod, 'Resource', FakeResource)
+    _patch_volc_status(monkeypatch, {'service_status': 'Enabled', 'init_status': None})
+
+    body = post_sync_with_retry(client, admin_headers, ACCT_VOLC)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['fetched_total'] == total
+    assert sync['expected_total'] == total
+    assert sync['upserted_count'] == total
+
+    listing = client.get(f'/api/resources?account={ACCT_VOLC}',
+                         headers=admin_headers).get_json()
+    assert listing['data']['pagination']['total'] == total
+    ids = {item['resource_id'] for item in listing['data']['items']}
+    assert 'default@Kafka.allowlist@cn-beijing' in ids
+    assert 'default@iam.project@global' in ids
 
 
 def test_volcengine_service_not_enabled_fails(client, admin_headers, volcengine_account,

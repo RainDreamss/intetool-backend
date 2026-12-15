@@ -301,6 +301,16 @@ def fetch_volcengine_resource_inventory(
     counts 的 group_name 是云侧原生类型值，与归一化 resource_type（service.type
     拼接）可能存在格式差异，仅作概览展示与总数校验，不参与逐类型对账。
 
+    resource_id 消歧：火山资源中心存在 id 非全局唯一的附属对象，平台唯一键是
+    (account_en_name, resource_id)，不消歧会被 upsert 静默合并丢行。因此对同批
+    出现 ≥2 次的 resource_id 改写为 f"{原生id}@{resource_type}@{region}"（缺失段
+    用空串占位），出现 1 次的保持原生值。若合成后仍出现完全相同的 id（同 id 同
+    类型同地域的真重复行，理论不该出现），保留第一条、丢弃后续。原生 id 仍保留
+    在行的 raw 字段中，可在 raw_json 查到。
+
+    自愈：修复上线后首次同步，库内旧的合并行（resource_id="default"）不再匹配
+    任何新行，由既有 mark_gone 软删为 gone，全部明细以新 id 插入，无需人工清理。
+
     Returns:
         {'by_type': [...], 'by_region': [...], 'expected_total': int|None,
          'rows': [归一化资源行]}
@@ -321,6 +331,31 @@ def fetch_volcengine_resource_inventory(
         norm for norm in (_volcengine_normalize_resource(r) for r in (records or []))
         if norm["resource_id"]
     ]
+
+    # 背景（2026-12-16 真实账号实测）：火山存在 id 非全局唯一的附属对象——
+    # Kafka.allowlist 每个地域一份、resource_id 均为 "default"（6 个地域 6 行），
+    # iam.project 默认项目的 id 也是 "default"。平台资产唯一键是
+    # (account_en_name, resource_id)，不消歧时 upsert 会把 7 行合并成 1 行（19 行
+    # 明细落库只剩 13 行），资产丢失且存活行内容随写入顺序漂移。这里只改出现
+    # ≥2 次的 id，拼接顺序固定保证同批内确定性；唯一 id 保持原生不动——真实实例
+    # 的 id 全局唯一，且扫描覆盖判定靠原生 id join 规则展开行，绝不能改。附属
+    # 对象不会出现在告警规则绑定里，合成 id 不影响覆盖判定。
+    id_counts = Counter(row["resource_id"] for row in rows)
+    disambiguated = []
+    seen_ids = set()
+    for row in rows:
+        rid = row["resource_id"]
+        if id_counts[rid] > 1:
+            rid = f"{rid}@{row['resource_type'] or ''}@{row['region'] or ''}"
+            row["resource_id"] = rid
+        # 合成后仍完全相同 = 同 id 同类型同地域的真重复行（理论不该出现）：
+        # 保留第一条、丢弃后续（docstring 已注明）。
+        if rid in seen_ids:
+            continue
+        seen_ids.add(rid)
+        disambiguated.append(row)
+    rows = disambiguated
+
     by_type = _counts_df_to_rows(df_type)
     return {
         "by_type": by_type,

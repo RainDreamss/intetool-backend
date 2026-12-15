@@ -34,6 +34,7 @@ from app.services.cid_data_service import (
     _volcengine_normalize_rule,
     _volcengine_normalize_resource,
     fetch_tencentcloud_resource_inventory,
+    fetch_volcengine_resource_inventory,
 )
 
 
@@ -318,6 +319,122 @@ class TestVolcengineNormalizeResource:
         assert row['resource_name'] is None
         assert row['resource_type'] == 'Instance'
         assert row['tags'] == []
+
+
+class TestVolcengineResourceInventoryDisambiguation:
+    """火山明细 resource_id 消歧（Kafka.allowlist / iam.project 的 "default"）。"""
+
+    @staticmethod
+    def _patch_client(monkeypatch, records, counts=None):
+        """替换 CID 火山 Resource 客户端，隔离网络；counts 独立于明细行数。"""
+        # 火山包 __init__ 以同名类覆盖了 Resource 属性，点号 import as 会拿到类，
+        # 必须走 importlib 取真正的子模块。
+        import importlib
+        resource_mod = importlib.import_module(
+            'cloudinstancehandler.volcengine.Resource')
+
+        total = len(records) if counts is None else counts
+
+        class FakeResource:
+            def __init__(self, ak, sk):
+                pass
+
+            async def fetch_resource_counts(self, group_by_key=None):
+                return pd.DataFrame([{'group_name': 'fake-group', 'count': total}])
+
+            async def fetch_instance_info(self, page_size=100, sleep_time=2):
+                return records
+
+        monkeypatch.setattr(resource_mod, 'Resource', FakeResource)
+
+    def test_duplicate_default_ids_synthesized_unique_ids_untouched(self, monkeypatch):
+        allowlist_regions = [
+            'ap-southeast-1', 'ap-southeast-3', 'cn-beijing',
+            'cn-guangzhou', 'cn-hongkong', 'cn-shanghai',
+        ]
+        records = [
+            {'resource_id': 'default', 'resource_name': f'kafka-allowlist-{region}',
+             'service': 'Kafka', 'resource_type': 'allowlist', 'region': region}
+            for region in allowlist_regions
+        ] + [
+            {'resource_id': 'default', 'resource_name': 'default-project',
+             'service': 'iam', 'resource_type': 'project', 'region': 'global'},
+            {'resource_id': 'i-fakevolc01', 'resource_name': 'volc-web-01',
+             'service': 'ecs', 'resource_type': 'Instance', 'region': 'cn-beijing'},
+            {'resource_id': 'vke-fakecluster01', 'resource_name': 'fake-cluster',
+             'service': 'vke', 'resource_type': 'Cluster', 'region': 'cn-shanghai'},
+            {'resource_id': 'vpc-fake01', 'resource_name': 'fake-vpc',
+             'service': 'vpc', 'resource_type': 'VPC', 'region': 'cn-guangzhou'},
+        ]
+        self._patch_client(monkeypatch, records)
+
+        result = fetch_volcengine_resource_inventory('fake-ak', 'fake-sk')
+        rows = result['rows']
+
+        # 7 个重复 id + 3 个唯一 id → 输出仍为 10 行，且全部唯一
+        assert len(rows) == 10
+        ids = [row['resource_id'] for row in rows]
+        assert len(set(ids)) == 10
+
+        # 唯一 id 原样保留（扫描覆盖判定依赖原生 id）
+        assert {'i-fakevolc01', 'vke-fakecluster01', 'vpc-fake01'} <= set(ids)
+
+        # 7 个 "default" 行合成为 原生id@资源类型@地域，互不相同
+        synthesized = {rid for rid in ids if rid.startswith('default@')}
+        expected = {
+            f'default@Kafka.allowlist@{region}' for region in allowlist_regions
+        } | {'default@iam.project@global'}
+        assert synthesized == expected
+        assert all(rid.count('@') == 2 for rid in synthesized)
+
+        # raw 保留云端原始记录，原生 resource_id 仍为 "default"
+        for row in rows:
+            if row['resource_id'].startswith('default@'):
+                assert row['raw']['resource_id'] == 'default'
+
+        # counts 独立：expected_total 来自云端概览，不受消歧影响
+        assert result['expected_total'] == 10
+
+    def test_true_duplicate_rows_keep_first_only(self, monkeypatch):
+        # 同 id 同类型同地域的两行合成后完全相同：保留第一条、丢弃后续
+        records = [
+            {'resource_id': 'default', 'resource_name': 'kafka-allowlist-a',
+             'service': 'Kafka', 'resource_type': 'allowlist', 'region': 'cn-beijing'},
+            {'resource_id': 'default', 'resource_name': 'kafka-allowlist-b',
+             'service': 'Kafka', 'resource_type': 'allowlist', 'region': 'cn-beijing'},
+        ]
+        self._patch_client(monkeypatch, records, counts=2)
+
+        result = fetch_volcengine_resource_inventory('fake-ak', 'fake-sk')
+        assert len(result['rows']) == 1
+        assert result['rows'][0]['resource_id'] == 'default@Kafka.allowlist@cn-beijing'
+        assert result['rows'][0]['resource_name'] == 'kafka-allowlist-a'
+        # counts 不受消歧影响：expected_total 仍是云端概览的 2
+        assert result['expected_total'] == 2
+
+    def test_unique_default_id_kept_native(self, monkeypatch):
+        # 只出现 1 次的 id 即使值特殊也保持原生（唯一性由云端保证）
+        records = [{
+            'resource_id': 'default', 'resource_name': 'only-one',
+            'service': 'Kafka', 'resource_type': 'allowlist', 'region': 'cn-beijing',
+        }]
+        self._patch_client(monkeypatch, records)
+
+        result = fetch_volcengine_resource_inventory('fake-ak', 'fake-sk')
+        assert [row['resource_id'] for row in result['rows']] == ['default']
+
+    def test_missing_type_and_region_use_empty_segments(self, monkeypatch):
+        # resource_type / region 为 None 时用空串占位，拼接格式固定
+        records = [
+            {'resource_id': 'default'},
+            {'resource_id': 'default', 'service': 'iam', 'resource_type': 'project',
+             'region': 'global'},
+        ]
+        self._patch_client(monkeypatch, records)
+
+        ids = [row['resource_id']
+               for row in fetch_volcengine_resource_inventory('fake-ak', 'fake-sk')['rows']]
+        assert ids == ['default@@', 'default@iam.project@global']
 
 
 class TestVolcengineNormalizeRule:
