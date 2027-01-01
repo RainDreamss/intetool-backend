@@ -71,6 +71,12 @@ DING_HTTP_TIMEOUT_SECONDS = _settings.email_ding_http_timeout_seconds
 # 轮询线程（max_instances=1 下等于整个邮件轮询停摆），构造后注入此默认值
 TRANSLATE_HTTP_TIMEOUT_SECONDS = _settings.email_translate_http_timeout_seconds
 
+# 认证类失败退避（默认值声明在 settings.py，经 Settings 读取；模块级常量
+# 保留供调用点与测试引用）。仅 IMAP 登录/认证阶段被服务器拒绝才计入：
+# 第 n 次连续认证失败后 delay = min(base × 2^(n-1), cap) 秒。
+EMAIL_BACKOFF_BASE_SECONDS = _settings.email_backoff_base_seconds
+EMAIL_BACKOFF_CAP_SECONDS = _settings.email_backoff_cap_seconds
+
 # 钉钉 markdown 单条消息的协议硬顶（与 bot.max_message_bytes 是两道独立限制）
 DING_MESSAGE_HARD_LIMIT_BYTES = 14000
 
@@ -100,6 +106,44 @@ def _error_summary(exc: BaseException) -> str:
     else:
         text = str(exc)
     return text[:LAST_ERROR_MAX_CHARS]
+
+
+class _IMAPAuthFailure(Exception):
+    """IMAP 登录/认证阶段被服务器拒绝（可计入退避的失败标记）。
+
+    包装原始异常，保证 last_error 摘要仍取原始异常文本，同时在邮箱级
+    异常处理里能把它与网络/后续阶段失败区分开。
+    """
+
+    def __init__(self, original: Exception):
+        super().__init__(_error_summary(original))
+        self.original = original
+
+
+def _is_imap_auth_rejection(exc: BaseException) -> bool:
+    """登录阶段异常是否属于服务器认证/限流拒绝（计入退避）。
+
+    判定依据（对齐 imaplib 异常层级与登录阶段调用点）：
+    - 计入：imaplib.IMAP4.error（服务器对 LOGIN 命令回 NO/BAD，含授权码
+      错误 [AUTHENTICATIONFAILED]、QQ「login frequency limited」限流拒绝）；
+    - 不计入：imaplib.IMAP4.abort（连接被中断/EOF，属连接层故障）与
+      OSError 族（socket.timeout / TimeoutError / ConnectionResetError /
+      SSLError 等网络异常，避免网络抖动误触发退避惩罚）。
+    """
+    if isinstance(exc, (imaplib.IMAP4.abort, OSError)):
+        return False
+    return isinstance(exc, imaplib.IMAP4.error)
+
+
+def _backoff_delay_seconds(consecutive_failures: int) -> int:
+    """第 n 次连续认证失败后的退避秒数：min(base × 2^(n-1), cap)。"""
+    n = max(1, consecutive_failures)
+    delay = max(0, EMAIL_BACKOFF_BASE_SECONDS)
+    remaining = n - 1
+    while remaining > 0 and delay < EMAIL_BACKOFF_CAP_SECONDS:
+        delay *= 2
+        remaining -= 1
+    return min(delay, EMAIL_BACKOFF_CAP_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +387,8 @@ class _MailboxProcessor:
         self.error_bot = error_bot
         self.translator_holder = translator_holder
         self._network_error = None
+        # 本轮 IMAP 登录是否成功（成功即清零认证退避计数，即便后续阶段失败）
+        self.login_succeeded = False
 
     # -- 解码 / 清洗（规格 §4） --
 
@@ -461,8 +507,22 @@ class _MailboxProcessor:
             self.mailbox.imap_server, timeout=IMAP_TIMEOUT_SECONDS)
         email_data_list = []
         try:
+            # 登录单独成段：只有服务器对 LOGIN 的认证/限流拒绝才包成
+            # _IMAPAuthFailure 计入退避，其余异常（网络/超时）原样上抛
             try:
                 mail.login(self.mailbox.imap_username, self.mailbox.imap_password)
+            except Exception as e:
+                logger.exception(
+                    "Failed to connect/search IMAP inbox",
+                    extra={"action": "fetch_unseen_email_ids",
+                           "imap_username": self.mailbox.imap_username,
+                           "status": "failed"},
+                )
+                if _is_imap_auth_rejection(e):
+                    raise _IMAPAuthFailure(e) from e
+                raise
+            self.login_succeeded = True
+            try:
                 mail.select("inbox")
                 status, messages = mail.search(None, "UNSEEN")
             except Exception:
@@ -698,20 +758,36 @@ def _load_error_bot(bot_id):
 
 def _process_mailbox(mailbox, forward_rules, shield_rules, bot_map,
                      error_bot, translator_holder):
-    """单邮箱独立事务：成功清 last_error，失败写 last_error + 防刷屏通知。"""
+    """单邮箱独立事务：成功清 last_error/退避计数，失败写 last_error + 防刷屏通知。
+
+    认证类失败（_IMAPAuthFailure）额外累加 auth_fail_count 并写 next_retry_at
+    （now + 退避延迟）；网络/超时及后续阶段失败不计入退避，但若本轮登录
+    已成功则清零既有退避计数（成功登录即清零）。
+    """
     previous_error = mailbox.last_error
     processor = _MailboxProcessor(
         mailbox, forward_rules, shield_rules, bot_map, error_bot, translator_holder)
     try:
         processor.run()
     except Exception as e:
-        error_text = _error_summary(e)
+        is_auth_failure = isinstance(e, _IMAPAuthFailure)
+        original_exc = e.original if is_auth_failure else e
+        error_text = _error_summary(original_exc)
         try:
             db.session.rollback()
         except Exception:
             logger.exception("Failed to rollback session after mailbox failure")
 
         mailbox.last_error = error_text
+        if is_auth_failure:
+            fail_count = (mailbox.auth_fail_count or 0) + 1
+            delay_seconds = _backoff_delay_seconds(fail_count)
+            mailbox.auth_fail_count = fail_count
+            mailbox.next_retry_at = (
+                _naive_utcnow() + datetime.timedelta(seconds=delay_seconds))
+        elif processor.login_succeeded:
+            mailbox.auth_fail_count = 0
+            mailbox.next_retry_at = None
         db.session.add(mailbox)
         db.session.commit()
 
@@ -732,6 +808,8 @@ def _process_mailbox(mailbox, forward_rules, shield_rules, bot_map,
 
     mailbox.last_check_at = _naive_utcnow()
     mailbox.last_error = None
+    mailbox.auth_fail_count = 0
+    mailbox.next_retry_at = None
     db.session.add(mailbox)
     db.session.commit()
     logger.info(
@@ -799,7 +877,18 @@ def run_email_poll_cycle():
         shield_rules_by_mailbox = _group_by_mailbox(shield_rules)
         translator_holder = _TranslatorHolder()
 
+        now = _naive_utcnow()
         for mailbox in mailboxes:
+            # 认证失败退避期：跳过且不建 IMAP 连接；跳过不算错误、不通知、
+            # 不更新 last_check_at / last_error（退避期 last_check_at 停滞属预期）
+            if mailbox.next_retry_at is not None and now < mailbox.next_retry_at:
+                logger.info(
+                    "Mailbox skipped: auth backoff active",
+                    extra={"action": "process_mailbox", "mailbox_id": mailbox.id,
+                           "email_address": mailbox.email_address,
+                           "status": "skipped"},
+                )
+                continue
             _process_mailbox(
                 mailbox,
                 forward_rules_by_mailbox.get(mailbox.id, []),

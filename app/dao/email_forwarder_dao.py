@@ -74,9 +74,23 @@ class MailboxAccountDAO:
             return None
 
         allowed = {'description', 'email_address', 'imap_server', 'imap_username', 'imap_password', 'is_active'}
+        # 凭据变更判定：密码列是 Fernet 密文（随机 IV），不能按密文比较，
+        # 用模型 property 解密后的明文与新值比对；用户名/服务器直接明文比对。
+        # 任一项实际变更（排除 no-op 提交相同值）即清零认证退避，下一轮立即重试。
+        credentials_changed = False
         for k, v in update_data.items():
-            if k in allowed:
-                setattr(mailbox, k, v)
+            if k not in allowed:
+                continue
+            if k == 'imap_password':
+                if v != mailbox.imap_password:
+                    credentials_changed = True
+            elif k in ('imap_username', 'imap_server'):
+                if v != getattr(mailbox, k):
+                    credentials_changed = True
+            setattr(mailbox, k, v)
+        if credentials_changed:
+            mailbox.auth_fail_count = 0
+            mailbox.next_retry_at = None
 
         mailbox.updated_at = datetime.now(timezone.utc)
         db.session.add(mailbox)
@@ -112,6 +126,8 @@ class MailboxAccountDAO:
             "is_active": mailbox.is_active,
             "last_check_at": to_iso_utc(mailbox.last_check_at),
             "last_error": mailbox.last_error,
+            "auth_fail_count": mailbox.auth_fail_count,
+            "next_retry_at": to_iso_utc(mailbox.next_retry_at),
             "created_at": to_iso_utc(mailbox.created_at),
             "updated_at": to_iso_utc(mailbox.updated_at),
         }

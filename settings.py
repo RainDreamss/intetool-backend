@@ -117,6 +117,12 @@ class Settings(BaseSettings):
     email_ding_http_timeout_seconds: int = 10     # 钉钉 webhook HTTP 超时（秒）
     email_translate_http_timeout_seconds: int = 15  # 翻译库 HTTP 超时（秒）
 
+    # --- 邮件轮询认证失败退避（app/services/email_poll_service.py）---
+    # 仅 IMAP 登录/认证阶段被服务器拒绝（授权码错误、QQ 登录频率限制等）计入；
+    # 第 n 次连续认证失败后延迟 = min(base × 2^(n-1), cap) 秒（默认 1/2/4/8/16/30... 分钟）
+    email_backoff_base_seconds: int = 60          # 首次认证失败后的退避基数（秒）
+    email_backoff_cap_seconds: int = 1800         # 退避上限（秒）
+
     # --- 云数据同步（资产清单/告警规则同步任务）---
     # 明细行数低于概览计数 ×(1-容忍度) 时任务标记 partial（CID 权限/限流错误
     # 会容错返回部分结果，"假 0/假全量"必须显式警示，见交接文档 2.5-1）

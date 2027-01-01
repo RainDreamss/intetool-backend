@@ -71,8 +71,10 @@ mailbox（被监控邮箱）
 | `imap_server` | string | IMAP 服务器地址，如 `imap.example.com` |
 | `imap_username` | string | IMAP 登录用户名 |
 | `is_active` | bool | 是否启用监控 |
-| `last_check_at` | string \| null | 上次检查时间（引擎写入） |
+| `last_check_at` | string \| null | 上次检查时间（引擎写入；认证退避跳过期间不更新，属预期，见第 8 节） |
 | `last_error` | string \| null | 最近一轮轮询失败摘要（≤ 500 字符，引擎写入；成功轮询后清空） |
+| `auth_fail_count` | int | 连续 IMAP 认证失败次数（退避计数，默认 0；仅登录/认证阶段被服务器拒绝时累加，成功登录清零） |
+| `next_retry_at` | string \| null | 认证失败退避的下一可重试时间（UTC，带 `+00:00` 或 `null`；非退避期为 `null`，当前时间早于该值时轮询跳过该邮箱） |
 | `created_at` / `updated_at` | string | 见 0.4 |
 
 > `imap_password` 仅入不出，任何响应不回显。
@@ -514,6 +516,7 @@ curl -s -X DELETE $BASE/api/forward-rules/$RULE -H "$AUTH" | jq .code
 - **增量水位**：引擎对每封成功拉取的邮件立即标记 `\Seen`，未读标记本身就是增量水位；平台不额外保存邮件游标，停机不丢邮件。
 - **网络类错误重试**：`socket.timeout` / `ConnectionResetError` / `TimeoutError` 不标记已读，下一轮自动重试；其余处理异常按既有语义标记已读并告警，避免毒邮件死循环。
 - **`last_error`**：邮箱对象新增该字段（仅引擎写入，最近一轮失败摘要，≤ 500 字符）；成功一轮后自动清空，可用它判断邮箱健康状态。
-- **错误通知防刷屏**：仅当 `last_error` 由空变为有值，或错误文本发生变化时，向 `scheduler_settings.error_notify_bot_id` 指定的机器人发送一次通知；同一错误持续存在不重复发送。未配置错误通知机器人时只记日志。
+- **认证失败退避**：仅 IMAP 登录/认证阶段被服务器拒绝的失败（授权码错误、QQ「login frequency limited」等 `imaplib.IMAP4.error`）计入每邮箱指数退避；连接超时、网络错误（`OSError` 族 / `IMAP4.abort` / 建连失败）及登录后的 `select`/`search`/`fetch` 等阶段错误不计入。第 n 次连续认证失败后退避 `min(base × 2^(n-1), cap)` 秒（默认 `EMAIL_BACKOFF_BASE_SECONDS=60`、`EMAIL_BACKOFF_CAP_SECONDS=1800`，即 1/2/4/8/16/30/30… 分钟），持久化在 `auth_fail_count` / `next_retry_at` 两列，跨重启保留。轮询对 `now < next_retry_at` 的邮箱直接跳过且不建 IMAP 连接：跳过不算错误、不更新 `last_check_at` / `last_error`、不触发错误通知（退避期 `last_check_at` 停滞属预期）。成功登录即清零（`auth_fail_count=0`、`next_retry_at=null`）。修改 IMAP 凭据（用户名/密码/服务器，须实际变更；提交相同值或仅改描述等 no-op 不清零）成功后立即清零退避，下一轮即重试。当前代码没有基于 `last_check_at` 落后判「不健康」的逻辑，前端可用 `next_retry_at != null` 区分退避中邮箱。
+- **错误通知防刷屏**：仅当 `last_error` 由空变为有值，或错误文本发生变化时，向 `scheduler_settings.error_notify_bot_id` 指定的机器人发送一次通知；同一错误持续存在不重复发送；退避跳过期间不重复通知。未配置错误通知机器人时只记日志。
 - **发送限制**：单条消息同时受 `bot.max_message_bytes`（按业务字节预算截断正文）与钉钉 14000 字节协议硬顶两道独立限制。
 - **正文清洗与匹配**：规则匹配使用邮件清洗前的 HTML 原文文本（正则、大小写不敏感），转发正文使用清洗后的纯文本；屏蔽规则先于转发规则生效。

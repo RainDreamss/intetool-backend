@@ -96,6 +96,8 @@ class MailboxResponse(BaseModel):
     is_active: bool
     last_check_at: OptionalUTCDatetime = None
     last_error: Optional[str] = None
+    auth_fail_count: int = 0
+    next_retry_at: OptionalUTCDatetime = None
     created_at: UTCDatetime
     updated_at: UTCDatetime
 

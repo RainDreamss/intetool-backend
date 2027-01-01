@@ -146,6 +146,12 @@ class MailboxAccount(db.Model):
     is_active = db.Column(db.Boolean, default=True, comment='是否启用该邮箱监控')
     last_check_at = db.Column(DateTime6, nullable=True, comment='上次检查时间')
     last_error = db.Column(db.Text, nullable=True, comment='最近一轮轮询错误摘要；成功轮询后清空')
+    # 认证类失败退避（持久化跨重启）：仅 IMAP 登录/认证阶段被拒绝才累加，
+    # 成功登录清零；next_retry_at 为 naive UTC，now < next_retry_at 时轮询跳过该邮箱
+    auth_fail_count = db.Column(db.Integer, nullable=False, default=0,
+                                comment='连续 IMAP 认证失败次数（退避计数）')
+    next_retry_at = db.Column(DateTime6, nullable=True,
+                              comment='认证失败退避的下一可重试时间（UTC）')
     created_at = db.Column(DateTime6, default=utcnow)
     updated_at = db.Column(DateTime6, default=utcnow, onupdate=utcnow)
 
