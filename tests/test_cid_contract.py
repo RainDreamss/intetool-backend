@@ -11,14 +11,31 @@ get_eip_bandwidth_rank 的 statistics_approach str → Optional[List[str]]），
 """
 import inspect
 
+from cloudinstancehandler.aliyun.AntiDDoS import AntiDDoS as AliyunAntiDDoS
 from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
+from cloudinstancehandler.aliyun.ECS import ECS as AliyunECS
+from cloudinstancehandler.aliyun.RAM import RAM as AliyunRAM
 from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 from cloudinstancehandler.aliyun.VPC import CBWP as AliyunCBWP, EIP as AliyunEIP, IPv6 as AliyunIPv6
+from cloudinstancehandler.common.exceptions import (
+    CIDBusinessError,
+    CIDError,
+    CIDNetworkError,
+    CIDParameterError,
+    CIDPermissionError,
+    CIDRateLimitError,
+    CIDServerError,
+    CIDServiceNotEnabledError,
+)
 from cloudinstancehandler.hwyun.CES import CES as HuaweiCES
+from cloudinstancehandler.hwyun.IAM import IAM as HuaweiIAM
 from cloudinstancehandler.hwyun.RMS import RMS as HuaweiRMS
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP, GEIP as HuaweiGEIP
+from cloudinstancehandler.tencentcloud.CAM import CAM as TencentCAM
 from cloudinstancehandler.tencentcloud.Monitor import Monitor as TencentMonitor
 from cloudinstancehandler.tencentcloud.Resource import Resource as TencentResource
+from cloudinstancehandler.volcengine.ECS import ECS as VolcECS
+from cloudinstancehandler.volcengine.IAM import IAM as VolcIAM
 from cloudinstancehandler.volcengine.Resource import Resource as VolcResource
 from cloudinstancehandler.volcengine.VolcObserve import OBServer as VolcOBServer
 from cloudinstancehandler.volcengine.VPC import BandwidthPackage as VolcBWP
@@ -105,3 +122,62 @@ def test_huaweicloud_kwargs():
     _bind(HuaweiRMS.fetch_instance_info, limit=200, sleep_time=0)
     _bind(HuaweiCES.fetch_alarm_rules, region_id="cn-north-4", limit=100)
     _bind(HuaweiCES.fetch_alarms_associated_resources, limit=100, sleep_time=0.2)
+
+
+# ---------------------------------------------------------------------------
+# CID v2.4.0 错误框架契约
+# ---------------------------------------------------------------------------
+
+def test_cid_error_family_importable_and_to_dict_keys():
+    expected_keys = {
+        "error_type", "message", "cloud", "module", "method",
+        "code", "request_id", "region_id",
+    }
+    families = [
+        (CIDError, "unknown"),
+        (CIDParameterError, "parameter"),
+        (CIDServiceNotEnabledError, "service_not_enabled"),
+        (CIDPermissionError, "permission"),
+        (CIDRateLimitError, "rate_limit"),
+        (CIDNetworkError, "network"),
+        (CIDServerError, "server"),
+        (CIDBusinessError, "business"),
+    ]
+    assert issubclass(CIDParameterError, CIDError)
+    assert issubclass(CIDServiceNotEnabledError, CIDError)
+    assert issubclass(CIDPermissionError, CIDError)
+    assert issubclass(CIDRateLimitError, CIDError)
+    assert issubclass(CIDNetworkError, CIDError)
+    assert issubclass(CIDServerError, CIDError)
+    assert issubclass(CIDBusinessError, CIDError)
+    for cls, error_type in families:
+        exc = cls(
+            "fake upstream failure", cloud="aliyun", module="Resource",
+            method="fetch_instance_info", code="Fake.Code",
+            request_id="fake-req-001", region_id="cn-fake-1")
+        info = exc.to_dict()
+        assert set(info) == expected_keys
+        assert info["error_type"] == error_type
+        assert info["message"] == "fake upstream failure"
+        assert info["cloud"] == "aliyun"
+        assert info["module"] == "Resource"
+        assert info["method"] == "fetch_instance_info"
+        assert info["code"] == "Fake.Code"
+        assert info["request_id"] == "fake-req-001"
+        assert info["region_id"] == "cn-fake-1"
+
+
+def test_backend_client_classes_construct_offline_and_accept_strict():
+    """后端用到的各云客户端均可离线构造，且支持 .strict 属性赋值（默认 False）。"""
+    client_classes = [
+        AliyunAntiDDoS, AliyunCMS, AliyunECS, AliyunRAM, AliyunResource,
+        AliyunCBWP, AliyunEIP, AliyunIPv6,
+        HuaweiCES, HuaweiIAM, HuaweiRMS, HuaweiGBWP, HuaweiGEIP,
+        TencentCAM, TencentMonitor, TencentResource,
+        VolcECS, VolcIAM, VolcResource, VolcOBServer, VolcBWP,
+    ]
+    for cls in client_classes:
+        client = cls("fake-ak", "fake-sk")
+        assert client.strict is False, cls.__name__
+        client.strict = True
+        assert client.strict is True, cls.__name__

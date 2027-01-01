@@ -10,6 +10,11 @@ import time
 import pandas as pd
 import pytest
 
+from cloudinstancehandler.common.exceptions import (
+    CIDServerError,
+    CIDServiceNotEnabledError,
+)
+
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.services import cid_data_service
@@ -672,3 +677,56 @@ def test_summary_status_semantics(client, admin_headers, mixed_resources, patche
     disk = get_summary(client, admin_headers, 'resource_type=ACS::ECS::Disk')
     assert (disk['active_count'], disk['gone_count']) == (0, 1)
     assert disk['by_type'] == []
+
+
+# ---------------------------------------------------------------------------
+# 任务状态机 CIDError 结构化落库（CID v2.4.0 strict）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('exc_cls', [CIDServerError, CIDServiceNotEnabledError])
+def test_sync_cid_error_fails_with_structured_error(
+        client, admin_headers, aliyun_account, patched_cid, exc_cls):
+    def boom():
+        raise exc_cls(
+            'fake upstream failure', cloud='aliyun', module='Resource',
+            method='fetch_instance_info', code='Fake.Code',
+            request_id='fake-req-001', region_id='cn-fake-1')
+
+    patched_cid['fetch'] = boom
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'failed'
+    assert sync['error'] == (
+        f'{exc_cls.__name__}: cloud=aliyun module=Resource '
+        f'method=fetch_instance_info code=Fake.Code request_id=fake-req-001 '
+        f'region_id=cn-fake-1: fake upstream failure'
+    )
+    # failed 不产生可用资产基线
+    summary = client.get(f'/api/resources/summary?account={ACCT}',
+                         headers=admin_headers).get_json()['data']
+    assert summary['active_count'] == 0
+    assert summary['latest_sync'] is None
+
+
+def test_aliyun_service_not_enabled_hint(client, admin_headers, aliyun_account,
+                                         patched_cid, monkeypatch):
+    # 未开通是正常 dict 返回 ServiceStatus=Disabled（T2 核实语义），dict 判断不动
+    monkeypatch.setattr(
+        cid_data_service, 'aliyun_resource_center_status',
+        lambda ak, sk: {'ServiceStatus': 'Disabled', 'InitialStatus': None})
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'failed'
+    assert '未开通阿里云资源中心' in sync['error']
+
+
+def test_aliyun_probe_failure_not_blocking(client, admin_headers, aliyun_account,
+                                           patched_cid, monkeypatch):
+    # 探测失败返回 {}（宽容探测）不拦截同步，交一致性校验兜底
+    monkeypatch.setattr(cid_data_service, 'aliyun_resource_center_status',
+                        lambda ak, sk: {})
+    patched_cid['fetch'] = make_inventory(['i-fake0001'])
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'success'
+    assert sync['fetched_total'] == 1

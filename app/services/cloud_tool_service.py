@@ -1,5 +1,6 @@
 # app/service/cloud_tool_service.py
 import asyncio
+import logging
 from typing import List, Dict, Any, Optional
 from flask import current_app
 from cloudinstancehandler.aliyun.RAM import RAM
@@ -9,10 +10,15 @@ from cloudinstancehandler.volcengine.IAM import IAM as VolcIAM
 from cloudinstancehandler.volcengine.ECS import ECS as VolcECS
 from cloudinstancehandler.aliyun.VPC import EIP as AliyunEIP, IPv6 as AliyunIPv6
 from cloudinstancehandler.aliyun.AntiDDoS import AntiDDoS
+from cloudinstancehandler.common.exceptions import CIDError
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.utils.audit_logger import log_user_action
+from app.utils.cid_error import format_cid_error, translate_cid_error
 from app.exceptions import ResourceNotFoundError,ValidationError
 import pandas as pd
+
+logger = logging.getLogger("app.cloud_tool")
+
 
 def normalize_user_data(cloud_provider: str, raw_users: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
@@ -131,17 +137,21 @@ def batch_query_users_by_account_ids_async(
         for account in valid_accounts:
             if account.cloud_provider == "aliyun":
                 client = RAM(access_key=account.ak, secret_key=account.sk)
+                client.strict = True
                 coro = client.fetch_users_batch_async(user_names)
             elif account.cloud_provider == "huaweicloud":
                 client = HwyunIAM(access_key=account.ak, secret_key=account.sk)
+                client.strict = True
                 coro = client.fetch_users_batch_async(user_names)
             elif account.cloud_provider == "tencentcloud":
                 client = CAM(access_key=account.ak, secret_key=account.sk)
+                client.strict = True
                 coro = client.fetch_users_batch_async(
                     user_names, limit=current_app.config["CLOUD_TOOL_QUERY_LIMIT"])
             elif account.cloud_provider == "volcengine":
                 # 火山引擎需要指定 region_id
                 client = VolcIAM(access_key=account.ak, secret_key=account.sk, region_id="cn-beijing")
+                client.strict = True
                 coro = client.fetch_users_batch_async(
                     user_names,
                     max_concurrency=current_app.config["CLOUD_TOOL_MAX_CONCURRENCY"])
@@ -160,7 +170,8 @@ def batch_query_users_by_account_ids_async(
         success_count_inner = 0
         for meta, resp in zip(metadata_list, responses):
             if isinstance(resp, Exception):
-                error_str = str(resp)
+                error_str = (format_cid_error(resp) if isinstance(resp, CIDError)
+                             else str(resp))
                 results.append({**meta, "users": [], "error": error_str})
                 all_errors.append(f"[{meta['account_id']}] {error_str}")
             else:
@@ -225,6 +236,7 @@ def _query_ip_instance_info_internal(
 
     # 创建客户端
     client = AliyunEIP(account.ak, account.sk) if ip_version == "ipv4" else AliyunIPv6(account.ak, account.sk)
+    client.strict = True
 
     # 查询实例信息
     raw_records = _fetch_ip_info_async(
@@ -290,14 +302,20 @@ def query_ip_instance_info(
     if account.cloud_provider != "aliyun":
         raise ValidationError(message="仅支持阿里云账号")
 
-    # 调用内部函数获取数据
-    items = _query_ip_instance_info_internal(
-        account=account,
-        ip_version=ip_version,
-        region_id=region_id,
-        instance_ids=instance_ids,
-        ip_addresses=ip_addresses
-    )
+    # 调用内部函数获取数据（CID strict 下上游错误显式翻译为 502 中文报错）
+    try:
+        items = _query_ip_instance_info_internal(
+            account=account,
+            ip_version=ip_version,
+            region_id=region_id,
+            instance_ids=instance_ids,
+            ip_addresses=ip_addresses
+        )
+    except CIDError as exc:
+        logger.warning("ip instance query failed (account_id=%s): %s",
+                       account_id, format_cid_error(exc),
+                       extra={"cid_context": exc.to_dict()})
+        raise translate_cid_error(exc) from exc
 
     # 统一审计日志
     log_user_action(
@@ -448,6 +466,7 @@ def batch_query_ip_location_by_accounts_async(
 
         for account in valid_accounts:
             client = AntiDDoS(access_key=account.ak, secret_key=account.sk)
+            client.strict = True
             # 注意：fetch_eip_location_batch_async 默认在 cn-hangzhou 区域调用
             # 因为 Anti-DDoS Public 服务的 API 不需要指定区域
             coro = client.fetch_eip_location_batch_async(
@@ -470,7 +489,8 @@ def batch_query_ip_location_by_accounts_async(
         success_count_inner = 0
         for meta, resp in zip(metadata_list, responses):
             if isinstance(resp, Exception):
-                error_str = str(resp)
+                error_str = (format_cid_error(resp) if isinstance(resp, CIDError)
+                             else str(resp))
                 results.append({**meta, "items": [], "error": error_str})  # 改为 items
                 all_errors.append(f"[{meta['account_id']}] {error_str}")
             else:
@@ -606,8 +626,9 @@ def batch_query_ip_location_with_details(
                     str(it["eip_address"]) for it in items if it.get("eip_address")
                 )
             except Exception as e:
-                # 记录错误但不中断
-                loc_result["error"] = f"Query details for region {region_id} failed: {str(e)}"
+                # 记录错误但不中断（CIDError 用结构化英文摘要，其余维持原样）
+                error_str = format_cid_error(e) if isinstance(e, CIDError) else str(e)
+                loc_result["error"] = f"Query details for region {region_id} failed: {error_str}"
                 return loc_result
 
         # 详情查不到 ≠ 条目不存在：ECS 直挂公网 IP 等非 EIP 地址在 EIP/IPv6 表
@@ -656,7 +677,7 @@ def batch_query_ip_location_with_details(
                     all_errors.append(f"[{result['account_id']}] {result['error']}")
             except Exception as e:
                 loc_result = future_to_result[future]
-                error_msg = str(e)
+                error_msg = format_cid_error(e) if isinstance(e, CIDError) else str(e)
                 loc_result["error"] = error_msg
                 all_errors.append(f"[{loc_result['account_id']}] {error_msg}")
 
@@ -773,7 +794,13 @@ def query_volcengine_regions(account: Optional[str] = None) -> List[Dict[str, An
         cred_model = accounts[0]
 
     client = VolcECS(access_key=cred_model.ak, secret_key=cred_model.sk)
-    regions = asyncio.run(client.fetch_regions(raw_data=True))
+    client.strict = True
+    try:
+        regions = asyncio.run(client.fetch_regions(raw_data=True))
+    except CIDError as exc:
+        logger.warning("volcengine regions query failed: %s",
+                       format_cid_error(exc), extra={"cid_context": exc.to_dict()})
+        raise translate_cid_error(exc) from exc
     # 排序保证前端下拉列表稳定
     return sorted(regions or [], key=lambda r: r.get('region_id', ''))
 

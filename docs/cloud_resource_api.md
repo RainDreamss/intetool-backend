@@ -36,9 +36,12 @@
 | `partial` | 完成但明细行数明显少于概览计数（`error` 有说明） | **黄色警示**，数据可能不全 |
 | `failed` | 失败（`error` 为原因摘要） | 红色提示；**不要展示成"0 个资源"** |
 
-> ⚠️ **空结果 ≠ 无资源**：云 API 对权限/限流错误常常容错返回部分结果。后端用
-> 「明细行数 vs 概览计数」一致性校验兜底：全空而概览有数 → `failed`；明显偏少 →
-> `partial`。前端务必按状态渲染，`failed` 时引导用户检查 RAM 授权而不是展示空清单。
+> ⚠️ **空结果 ≠ 无资源**：CID strict 模式下云 API 权限/限流/服务端/参数级错误会
+> 显式上抛 `CIDError`，任务直接 `failed`（`error` 为英文紧凑摘要，含异常类名与
+> `cloud/module/method/code/request_id/region_id` 等非空字段）。后端另用「明细行数
+> vs 概览计数」一致性校验作为双保险，兜底云侧成功返回空/偏少结果：全空而概览有数
+> → `failed`；明显偏少 → `partial`。前端务必按状态渲染，`failed` 时引导用户检查
+> RAM 授权而不是展示空清单。
 
 ### 模块错误码
 
@@ -81,8 +84,9 @@
 ### 腾讯云前置条件
 
 - **资源中心（cloudrc）需一次性开通**（免费）。⚠️ CID 没有 cloudrc 开通状态的
-  探测 API，平台**不做前置检查**：未开通时同步任务以 `failed` 结束（拉取报错或
-  空结果由一致性校验兜底），而不是阿里/火山那样在发起阶段返回 400 预检提示。
+  探测 API，平台**不做前置检查**：未开通时同步任务以 `failed` 结束（拉取报错在
+  strict 下显式失败，空结果由一致性校验兜底），而不是阿里/火山那样在发起阶段
+  返回 400 预检提示。
 - cloudrc 为**准实时采集**：新建资源可能短暂不可见，稍后重新同步即可。
 - **无服务端计数 API**：概览计数由明细在平台本地聚合，`expected_total` 恒为
   `null`，因此**没有 `partial` 状态**——`fetched=0` 一律判 `failed`（可疑），
@@ -96,9 +100,9 @@
   前置探测。
 - `fetch_resources_summary` 是**服务端独立概览**（CollectAllResourcesSummary，
   provider→type→region 计数），与明细是两次独立请求，因此 `expected_total`
-  校验有效，`partial` 语义与阿里/火山一致。RMS 非 400 失败时 CID 打印后容错
-  返回空/部分结果，由一致性校验兜底（概览有数而明细为 0 → `failed`，明显
-  偏少 → `partial`）。
+  校验有效，`partial` 语义与阿里/火山一致。RMS 调用失败在 strict 下显式上抛
+  `CIDError`（任务 `failed`）；一致性校验作为双保险兜底云侧成功返回空/偏少
+  结果（概览有数而明细为 0 → `failed`，明显偏少 → `partial`）。
 - **全局资源 region 为 `global`**：IAM 等全局资源的 `region_id` 为 `global`，
   平台原样入库（不参与告警规则的地域清单，见
   [alarm_rule_api.md](./alarm_rule_api.md)）。

@@ -6,15 +6,16 @@ start_sync 建 pending 行后**提前 commit** 再启动线程；任务线程内
 commit/rollback，规则与关联展开在**同一事务内整替**（delete-and-replace），
 不会出现"删了旧的没插新的"的中间态。
 
-一致性说明：规则侧没有独立的概览计数可对比（阿里 CMS 对业务码失败静默
-返回空/部分，CID 无法区分"真 0 规则"与"权限失败"），因此无 partial 状态；
-0 规则与 PARSE_ERROR 行以 warning 列显式提示，前端应展示。
+一致性说明：规则侧没有独立的概览计数可对比，因此无 partial 状态；CID
+strict 模式下云侧错误显式上抛 CIDError、任务直接 failed（不落库）；0 规则
+与 PARSE_ERROR 行仍以 warning 列显式提示，前端应展示。
 """
 import json
 import logging
 from typing import List, Optional, Tuple
 
 from flask import current_app
+from cloudinstancehandler.common.exceptions import CIDError
 
 from app import db
 from app.dao.alarm_rule_dao import (AlarmRuleDAO, AlarmRuleResourceDAO,
@@ -170,6 +171,15 @@ class AlarmRuleService:
             logger.info(
                 "alarm rule sync #%s finished: rules=%s assocs=%s scopes=%s",
                 sync.id, rule_count, assoc_count, scope_counts)
+        except CIDError as exc:
+            # CID v2.4.0 strict 显式失败：结构化上下文落 error 列（英文紧凑单行）
+            db.session.rollback()
+            logger.exception("alarm rule sync #%s failed", sync_id,
+                             extra={"cid_context": exc.to_dict()})
+            sync = AlarmRuleSyncDAO.get_by_id(sync_id)
+            if sync is not None:
+                cls._finish(sync, 'failed',
+                            error=cid_data_service.format_cid_error(exc))
         except Exception as exc:  # noqa: BLE001 —— 任务线程必须全兜底
             db.session.rollback()
             logger.exception("alarm rule sync #%s failed", sync_id)

@@ -1,13 +1,16 @@
 # app/services/cloud_monitor_new_service.py
 import datetime
+import logging
 import pandas as pd
 import asyncio
 from typing import Optional
 from flask import current_app
+from cloudinstancehandler.common.exceptions import CIDError
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.models.cloud_account import CloudAccount
 from app.utils.api_response import api_response_custom
 from app.exceptions import ResourceNotFoundError, ValidationError
+from app.utils.cid_error import format_cid_error, translate_cid_error
 from app.schemas.cloud_monitor_schema import (
     BandwidthRecord,
     AliyunBandwidthSummary,
@@ -19,6 +22,9 @@ from cloudinstancehandler.aliyun.VPC import CBWP as AliyunBWP
 from cloudinstancehandler.hwyun.VPC import GEIP as HuaweiGEIP
 from cloudinstancehandler.hwyun.VPC import GBWP as HuaweiGBWP
 from cloudinstancehandler.volcengine.VPC import BandwidthPackage as VolcBandwidthPackage
+
+logger = logging.getLogger("app.cloud_monitor")
+
 
 class CloudMonitorService:
     @classmethod
@@ -47,47 +53,52 @@ class CloudMonitorService:
             API响应（已格式化为统一结构）
         """
 
-        cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
-        if not cred_model:
-            raise ValidationError(f"云账号 '{account}' 不存在")
+        try:
+            cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
+            if not cred_model:
+                raise ValidationError(f"云账号 '{account}' 不存在")
 
-        provider = cred_model.cloud_provider
-        ak, sk = cred_model.ak, cred_model.sk
+            provider = cred_model.cloud_provider
+            ak, sk = cred_model.ak, cred_model.sk
 
-        if provider == 'aliyun':
-            return cls._query_aliyun_bwp_rank(
-                ak=ak,
-                sk=sk,
-                bwp_id=bwp_id,
-                direction=direction,
-                query_time=query_time,
-                display_size=display_size,
-                statistics_approach=statistics_approach,
-                region_id=region_id
-            )
-        elif provider == 'huaweicloud':
-            return cls._query_huawei_bwp_rank(
-                ak=ak,
-                sk=sk,
-                bwp_id=bwp_id,  # Huawei Cloud uses GBWP (Global Bandwidth Package)
-                direction=direction,
-                query_time=query_time,
-                statistics_approach=statistics_approach,
-                display_size=display_size
-            )
-        elif provider == 'volcengine':
-            return cls._query_volc_bwp_rank(
-                ak=ak,
-                sk=sk,
-                bwp_id=bwp_id,
-                direction=direction,
-                query_time=query_time,
-                display_size=display_size,
-                statistics_approach=statistics_approach,
-                region_id=region_id
-            )
-        else:
-            raise ValidationError(f"不支持的云服务商：{provider}")
+            if provider == 'aliyun':
+                return cls._query_aliyun_bwp_rank(
+                    ak=ak,
+                    sk=sk,
+                    bwp_id=bwp_id,
+                    direction=direction,
+                    query_time=query_time,
+                    display_size=display_size,
+                    statistics_approach=statistics_approach,
+                    region_id=region_id
+                )
+            elif provider == 'huaweicloud':
+                return cls._query_huawei_bwp_rank(
+                    ak=ak,
+                    sk=sk,
+                    bwp_id=bwp_id,  # Huawei Cloud uses GBWP (Global Bandwidth Package)
+                    direction=direction,
+                    query_time=query_time,
+                    statistics_approach=statistics_approach,
+                    display_size=display_size
+                )
+            elif provider == 'volcengine':
+                return cls._query_volc_bwp_rank(
+                    ak=ak,
+                    sk=sk,
+                    bwp_id=bwp_id,
+                    direction=direction,
+                    query_time=query_time,
+                    display_size=display_size,
+                    statistics_approach=statistics_approach,
+                    region_id=region_id
+                )
+            else:
+                raise ValidationError(f"不支持的云服务商：{provider}")
+        except CIDError as exc:
+            logger.warning("cloud monitor bandwidth rank query failed: %s",
+                           format_cid_error(exc), extra={"cid_context": exc.to_dict()})
+            raise translate_cid_error(exc) from exc
 
     @classmethod
     def list_bandwidth_packages(
@@ -109,21 +120,26 @@ class CloudMonitorService:
         Returns:
             API响应（统一结构：bandwidth_spec / id / name / isp / region）
         """
-        cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
-        if not cred_model:
-            raise ValidationError(f"云账号 '{account}' 不存在")
+        try:
+            cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
+            if not cred_model:
+                raise ValidationError(f"云账号 '{account}' 不存在")
 
-        provider = cred_model.cloud_provider
-        ak, sk = cred_model.ak, cred_model.sk
+            provider = cred_model.cloud_provider
+            ak, sk = cred_model.ak, cred_model.sk
 
-        if provider == 'aliyun':
-            return cls._list_aliyun_bandwidth_packages(ak=ak, sk=sk, region_id=region_id)
-        elif provider == 'huaweicloud':
-            return cls._list_huawei_bandwidth_packages(ak=ak, sk=sk)
-        elif provider == 'volcengine':
-            return cls._list_volc_bandwidth_packages(ak=ak, sk=sk, region_id=region_id)
-        else:
-            raise ValidationError(f"不支持的云服务商：{provider}")
+            if provider == 'aliyun':
+                return cls._list_aliyun_bandwidth_packages(ak=ak, sk=sk, region_id=region_id)
+            elif provider == 'huaweicloud':
+                return cls._list_huawei_bandwidth_packages(ak=ak, sk=sk)
+            elif provider == 'volcengine':
+                return cls._list_volc_bandwidth_packages(ak=ak, sk=sk, region_id=region_id)
+            else:
+                raise ValidationError(f"不支持的云服务商：{provider}")
+        except CIDError as exc:
+            logger.warning("cloud monitor bandwidth packages query failed: %s",
+                           format_cid_error(exc), extra={"cid_context": exc.to_dict()})
+            raise translate_cid_error(exc) from exc
 
     @classmethod
     def _list_aliyun_bandwidth_packages(cls, ak: str, sk: str, region_id: Optional[str]):
@@ -132,6 +148,7 @@ class CloudMonitorService:
             raise ValidationError("查询共享带宽包列表时阿里云 region_id 必填")
 
         bwp_client = AliyunBWP(ak, sk)
+        bwp_client.strict = True
         # instance_ids 传空 -> 拉取该地域下全部 CBWP
         raw_records = asyncio.run(
             bwp_client.fetch_instance_info(
@@ -160,6 +177,7 @@ class CloudMonitorService:
     def _list_huawei_bandwidth_packages(cls, ak: str, sk: str):
         """获取华为云全部全球带宽包（GBWP，不区分地域），并映射为统一结构"""
         bwp_client = HuaweiGBWP(ak, sk)
+        bwp_client.strict = True
         # instance_ids 传空 -> 一次性拉取全部 GBWP（客户端内部固定 cn-north-4）
         raw_records = bwp_client.fetch_instance_info(auto_accumulate=False)
 
@@ -186,6 +204,7 @@ class CloudMonitorService:
             raise ValidationError("查询共享带宽包列表时火山引擎 region_id 必填")
 
         bwp_client = VolcBandwidthPackage(ak, sk)
+        bwp_client.strict = True
         # instance_ids 传空 -> 拉取该地域下全部带宽包
         raw_records = asyncio.run(
             bwp_client.fetch_instance_info(
@@ -228,7 +247,9 @@ class CloudMonitorService:
             raise ValidationError("查询带宽排行时阿里云 region_id 必填")
 
         eip_client = AliyunEIP(ak, sk)
+        eip_client.strict = True
         bwp_client = AliyunBWP(ak, sk)
+        bwp_client.strict = True
 
         # 异步查询 BWP 信息
         asyncio.run(
@@ -312,7 +333,9 @@ class CloudMonitorService:
     ):
         
         eip_client = HuaweiGEIP(ak, sk)
+        eip_client.strict = True
         bwp_client = HuaweiGBWP(ak, sk)
+        bwp_client.strict = True
         
         bwp_client.fetch_instance_info(
             instance_ids=[bwp_id]
@@ -382,6 +405,7 @@ class CloudMonitorService:
             raise ValidationError("查询带宽排行时火山引擎 region_id 必填")
 
         bwp_client = VolcBandwidthPackage(ak, sk)
+        bwp_client.strict = True
 
         # 查询带宽包信息（异步）
         asyncio.run(

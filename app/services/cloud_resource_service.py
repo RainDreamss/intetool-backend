@@ -14,6 +14,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 from flask import current_app
+from cloudinstancehandler.common.exceptions import CIDError
 
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
@@ -141,6 +142,15 @@ class CloudResourceService:
                 "resource sync #%s finished: status=%s fetched=%s expected=%s upserted=%s gone=%s",
                 sync.id, status, sync.fetched_total, sync.expected_total,
                 sync.upserted_count, sync.gone_count)
+        except CIDError as exc:
+            # CID v2.4.0 strict 显式失败：结构化上下文落 error 列（英文紧凑单行）
+            db.session.rollback()
+            logger.exception("resource sync #%s failed", sync_id,
+                             extra={"cid_context": exc.to_dict()})
+            sync = ResourceSyncDAO.get_by_id(sync_id)
+            if sync is not None:
+                cls._finish(sync, 'failed',
+                            error=cid_data_service.format_cid_error(exc))
         except Exception as exc:  # noqa: BLE001 —— 任务线程必须全兜底，绝不让实体卡 running
             db.session.rollback()
             logger.exception("resource sync #%s failed", sync_id)
@@ -152,9 +162,15 @@ class CloudResourceService:
     def _precheck_provider(cls, account) -> None:
         """同步前置探测：把可明确诊断的失败在拉数据之前拦截，给可操作的错误文案。
 
+        阿里/火山：状态探测函数内部已吞掉探测路径的 CIDError 并返回 {}（宽容
+        探测，包含 strict 上抛与参数级/服务未开通异常），因此 status 为空即
+        视为探测失败、不拦截，交给一致性校验兜底；未开通表现为正常 dict 的
+        Disabled 状态，据此给出开通指引。
+
         腾讯（tencentcloud）不做前置探测：CID 没有 cloudrc 资源中心开通状态的
-        探测 API。未开通时表现为拉取报错或空结果，由 _consistency_verdict 的
-        expected=None 分支兜底为 failed（fetched=0 即可疑）。
+        探测 API。未开通时表现为拉取报错（strict 下显式 CIDError 进任务 failed）
+        或空结果，由 _consistency_verdict 的 expected=None 分支兜底为 failed
+        （fetched=0 即可疑）。
 
         华为（huaweicloud）同样无前置探测：RMS 是全局服务，没有需要开通的
         资源中心开关；summary 为服务端独立概览，失败由一致性校验兜底。
@@ -162,7 +178,7 @@ class CloudResourceService:
         if account.cloud_provider == 'aliyun':
             status = cid_data_service.aliyun_resource_center_status(account.ak, account.sk)
             if not status:
-                return  # 探测本身失败（网络/权限）不拦截，交给一致性校验兜底
+                return  # 探测本身失败（网络/权限/参数等 CIDError 已吞为 {}）不拦截，交给一致性校验兜底
             if status.get('ServiceStatus') != 'Enabled':
                 raise ValidationError(
                     "该账号未开通阿里云资源中心（ResourceCenter）。"
@@ -178,7 +194,7 @@ class CloudResourceService:
         if account.cloud_provider == 'volcengine':
             status = cid_data_service.volcengine_resource_center_status(account.ak, account.sk)
             if not status:
-                return  # 探测失败不拦截，交给一致性校验兜底（同阿里）
+                return  # 探测失败（CIDError 已吞为 {}）不拦截，交给一致性校验兜底（同阿里）
             if status.get('service_status') != 'Enabled':
                 raise ValidationError(
                     "火山引擎资源中心未开通，无法拉取资源清单。"
@@ -195,7 +211,12 @@ class CloudResourceService:
     @classmethod
     def _consistency_verdict(cls, expected: Optional[int],
                              fetched: Optional[int]) -> Tuple[str, Optional[str]]:
-        """防"假 0/假全量"（CID 权限/限流错误容错返回部分结果，空 ≠ 无资源）。"""
+        """防"假 0/假全量"（空 ≠ 无资源）。
+
+        CID strict 模式下权限/限流/服务端等错误显式上抛 CIDError、任务直接
+        failed（显式失败为主）；一致性校验作为双保险，兜底云侧成功返回空/
+        偏少结果（如只读权限过滤导致清单天然缺失）。
+        """
         fetched = fetched or 0
         if expected is None:
             # 概览不可用（如腾讯 counts 为客户端聚合）：全空视为可疑失败

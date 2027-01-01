@@ -7,11 +7,19 @@
 - tags 两种键名风格（key/Key）归一
 - 时间多形态解析（ISO+Z / 偏移 / epoch 秒与毫秒 / 垃圾值）
 """
+import logging
 import math
 from datetime import datetime
 
 import pandas as pd
 import pytest
+
+from cloudinstancehandler.common.exceptions import (
+    CIDParameterError,
+    CIDPermissionError,
+    CIDServerError,
+    CIDServiceNotEnabledError,
+)
 
 from app.exceptions import ValidationError
 from app.services import cid_data_service
@@ -38,9 +46,16 @@ from app.services.cid_data_service import (
     _volcengine_normalize_associations,
     _volcengine_normalize_rule,
     _volcengine_normalize_resource,
+    aliyun_resource_center_status,
+    fetch_aliyun_alarm_data,
+    fetch_aliyun_resource_inventory,
+    fetch_huaweicloud_alarm_data,
     fetch_huaweicloud_resource_inventory,
+    fetch_tencentcloud_alarm_data,
     fetch_tencentcloud_resource_inventory,
+    fetch_volcengine_alarm_data,
     fetch_volcengine_resource_inventory,
+    volcengine_resource_center_status,
 )
 
 
@@ -1115,3 +1130,221 @@ class TestProviderDispatch:
             cid_data_service.fetch_resource_inventory('fakecloud', 'ak', 'sk')
         with pytest.raises(ValidationError):
             cid_data_service.fetch_alarm_data('fakecloud', 'ak', 'sk')
+
+
+# ---------------------------------------------------------------------------
+# CID v2.4.0 strict 接入
+# ---------------------------------------------------------------------------
+
+def _install_fake_client(monkeypatch, module_name, class_name, **methods):
+    """替换指定 CID 子模块的客户端类；返回创建出的实例列表（用于断言 strict）。"""
+    import importlib
+
+    mod = importlib.import_module(module_name)
+    created = []
+
+    class FakeClient:
+        def __init__(self, ak, sk):
+            self.ak = ak
+            self.sk = sk
+            self.strict = False
+            created.append(self)
+
+    for name, fn in methods.items():
+        setattr(FakeClient, name, fn)
+
+    monkeypatch.setattr(mod, class_name, FakeClient)
+    return created
+
+
+class TestStrictModeClientConstruction:
+    """cid_data_service 10 处客户端构造均立即设 strict=True（四云覆盖）。"""
+
+    def test_aliyun_status_client_strict_and_disabled_dict(self, monkeypatch):
+        async def fetch_service_status(self):
+            return {'ServiceStatus': 'Disabled', 'InitialStatus': None}
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.aliyun.Resource', 'Resource',
+            fetch_service_status=fetch_service_status)
+        assert aliyun_resource_center_status('fake-ak', 'fake-sk') == {
+            'ServiceStatus': 'Disabled', 'InitialStatus': None}
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_aliyun_inventory_client_strict(self, monkeypatch):
+        async def fetch_resource_counts(self, group_by_key=None):
+            return pd.DataFrame([{'group_name': 'fake-group', 'count': 0}])
+
+        async def fetch_instance_info(self, page_size=100, sleep_time=2):
+            return []
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.aliyun.Resource', 'Resource',
+            fetch_resource_counts=fetch_resource_counts,
+            fetch_instance_info=fetch_instance_info)
+        result = fetch_aliyun_resource_inventory('fake-ak', 'fake-sk')
+        assert result['rows'] == []
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_volcengine_status_client_strict_and_disabled_dict(self, monkeypatch):
+        async def fetch_service_status(self, region_id='cn-north-1'):
+            return {'service_status': 'Disabled', 'init_status': None}
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.volcengine.Resource', 'Resource',
+            fetch_service_status=fetch_service_status)
+        assert volcengine_resource_center_status('fake-ak', 'fake-sk') == {
+            'service_status': 'Disabled', 'init_status': None}
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_volcengine_inventory_client_strict(self, monkeypatch):
+        async def fetch_resource_counts(self, group_by_key=None):
+            return pd.DataFrame([{'group_name': 'fake-group', 'count': 0}])
+
+        async def fetch_instance_info(self, page_size=100, sleep_time=2):
+            return []
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.volcengine.Resource', 'Resource',
+            fetch_resource_counts=fetch_resource_counts,
+            fetch_instance_info=fetch_instance_info)
+        result = fetch_volcengine_resource_inventory('fake-ak', 'fake-sk')
+        assert result['rows'] == []
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_volcengine_alarm_client_strict(self, monkeypatch):
+        async def fetch_alarm_rules(self, page_size=100, region_id='cn-beijing'):
+            return []
+
+        def fetch_alarms_associated_resources(self):
+            return pd.DataFrame()
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.volcengine.VolcObserve', 'OBServer',
+            fetch_alarm_rules=fetch_alarm_rules,
+            fetch_alarms_associated_resources=fetch_alarms_associated_resources)
+        result = fetch_volcengine_alarm_data('fake-ak', 'fake-sk')
+        assert result == {'rules': [], 'associations': []}
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_tencentcloud_resource_client_strict(self, monkeypatch):
+        async def fetch_instance_info(self, page_size=100, sleep_time=2):
+            return []
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.tencentcloud.Resource', 'Resource',
+            fetch_instance_info=fetch_instance_info)
+        result = fetch_tencentcloud_resource_inventory('fake-ak', 'fake-sk')
+        assert result['rows'] == []
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_tencentcloud_alarm_client_strict(self, monkeypatch):
+        async def fetch_alarm_rules(self, page_size=100):
+            return []
+
+        def fetch_alarms_associated_resources(self, limit=100, sleep_time=0):
+            return pd.DataFrame()
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.tencentcloud.Monitor', 'Monitor',
+            fetch_alarm_rules=fetch_alarm_rules,
+            fetch_alarms_associated_resources=fetch_alarms_associated_resources)
+        result = fetch_tencentcloud_alarm_data('fake-ak', 'fake-sk')
+        assert result == {'rules': [], 'associations': []}
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_huaweicloud_resource_client_strict(self, monkeypatch):
+        def fetch_resources_summary(self, region_id='cn-north-4'):
+            return pd.DataFrame()
+
+        def fetch_instance_info(self, limit=200, sleep_time=0):
+            return []
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.hwyun.RMS', 'RMS',
+            fetch_resources_summary=fetch_resources_summary,
+            fetch_instance_info=fetch_instance_info)
+        result = fetch_huaweicloud_resource_inventory('fake-ak', 'fake-sk')
+        assert result['rows'] == []
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_huaweicloud_alarm_client_strict(self, monkeypatch):
+        def fetch_alarm_rules(self, region_id, limit=100):
+            return []
+
+        def fetch_alarms_associated_resources(self, limit=100, sleep_time=0):
+            return pd.DataFrame()
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.hwyun.CES', 'CES',
+            fetch_alarm_rules=fetch_alarm_rules,
+            fetch_alarms_associated_resources=fetch_alarms_associated_resources)
+        result = fetch_huaweicloud_alarm_data(
+            'fake-ak', 'fake-sk', regions=['cn-north-4'])
+        assert result == {'rules': [], 'associations': []}
+        assert len(created) == 1 and created[0].strict is True
+
+    def test_aliyun_alarm_client_strict(self, monkeypatch):
+        async def fetch_alarm_rules(self, page_size=100, region_id='cn-hangzhou',
+                                    sleep_time=0):
+            return []
+
+        def fetch_alarms_associated_resources(self):
+            return pd.DataFrame()
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.aliyun.CMS', 'CMS',
+            fetch_alarm_rules=fetch_alarm_rules,
+            fetch_alarms_associated_resources=fetch_alarms_associated_resources)
+        result = fetch_aliyun_alarm_data('fake-ak', 'fake-sk')
+        assert result == {'rules': [], 'associations': []}
+        assert len(created) == 1 and created[0].strict is True
+
+
+class TestResourceCenterStatusProbe:
+    """宽容探测：探测路径 CIDError 记 WARNING 返回 {}；未开通仍是正常 dict。"""
+
+    @pytest.mark.parametrize('exc_cls', [
+        CIDServerError, CIDPermissionError, CIDParameterError,
+        CIDServiceNotEnabledError,
+    ])
+    def test_aliyun_status_probe_swallows_cid_error(
+            self, monkeypatch, caplog, exc_cls):
+        async def fetch_service_status(self):
+            raise exc_cls('fake aliyun probe failure', cloud='aliyun',
+                          module='Resource', method='fetch_service_status',
+                          code='Fake.Code', request_id='fake-req-001',
+                          region_id='cn-fake-1')
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.aliyun.Resource', 'Resource',
+            fetch_service_status=fetch_service_status)
+        with caplog.at_level(logging.WARNING, logger='app.cid_data_service'):
+            assert aliyun_resource_center_status('fake-ak', 'fake-sk') == {}
+        assert created[0].strict is True
+        records = [r for r in caplog.records
+                   if 'aliyun resource center status probe failed' in r.getMessage()]
+        assert records
+        assert getattr(records[0], 'cid_context', {}).get('code') == 'Fake.Code'
+        assert 'fake aliyun probe failure' in records[0].getMessage()
+
+    @pytest.mark.parametrize('exc_cls', [CIDServerError, CIDServiceNotEnabledError])
+    def test_volcengine_status_probe_swallows_cid_error(
+            self, monkeypatch, caplog, exc_cls):
+        async def fetch_service_status(self, region_id='cn-north-1'):
+            raise exc_cls('fake volc probe failure', cloud='volcengine',
+                          module='Resource', method='fetch_service_status',
+                          code='Fake.Code', request_id='fake-req-002',
+                          region_id='cn-fake-1')
+
+        created = _install_fake_client(
+            monkeypatch, 'cloudinstancehandler.volcengine.Resource', 'Resource',
+            fetch_service_status=fetch_service_status)
+        with caplog.at_level(logging.WARNING, logger='app.cid_data_service'):
+            assert volcengine_resource_center_status('fake-ak', 'fake-sk') == {}
+        assert created[0].strict is True
+        records = [r for r in caplog.records
+                   if 'volcengine resource center status probe failed' in r.getMessage()]
+        assert records
+        assert getattr(records[0], 'cid_context', {}).get('code') == 'Fake.Code'
+        assert 'fake volc probe failure' in records[0].getMessage()

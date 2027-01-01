@@ -61,15 +61,16 @@
 
 ### 阿里云前置条件
 
-子用户建议授权 `AliyunCloudMonitorReadOnlyAccess`。⚠️ CMS 对权限类错误
-**静默返回空结果**（云 API 行为），后端无法区分"账号真没规则"与"权限不足"：
-0 规则时任务仍为 `success` 但带 `warning` 提示，前端应展示并引导排查授权。
+子用户建议授权 `AliyunCloudMonitorReadOnlyAccess`。CID strict 模式下 CMS
+业务码非 200 与权限/参数等错误显式上抛 `CIDError`（任务 `failed`）；
+若云侧成功返回 0 规则，任务仍为 `success` 但带 `warning` 提示，前端应展示
+并引导排查授权。
 
 ### 火山引擎前置条件
 
-建议授予 VolcObserve（可观测平台）规则只读权限。⚠️ 火山 OBServer 客户端对
-异常（含 400 参数级错误）**吞掉后返回空/部分结果**，后端同样无法区分"账号真没
-规则"与"权限/参数失败"：0 规则时任务仍为 `success` 但带 `warning` 提示。
+建议授予 VolcObserve（可观测平台）规则只读权限。CID strict 模式下 OBServer
+异常（含参数级/权限等）显式上抛 `CIDError`（任务 `failed`）；若云侧成功返回
+0 规则，任务仍为 `success` 但带 `warning` 提示。
 资源中心未开通不影响告警规则同步。
 
 ### 腾讯云前置条件
@@ -77,8 +78,8 @@
 建议授予云监控（Monitor）告警策略只读权限。⚠️ 关联展开为**同步 N+1**：逐条
 策略调用 `DescribeBindingPolicyObjectList`（策略数 × 对象分页），策略量大时同步
 耗时明显上升；平台强制展开间隔 **≥0.2 秒**做限流保护（`sleep_seconds` 传更小值
-也按 0.2 执行）。参数级错误（MissingParameter / InvalidParameter）会直接失败，
-其余错误返回已收集部分，0 规则沿用既有 `warning` 兜底。
+也按 0.2 执行）。CID strict 模式下参数级/权限等错误均显式失败（任务 `failed`），
+0 规则沿用既有 `warning` 兜底。
 
 绑定形态与 scope 映射（CID v2.1.1）：
 
@@ -118,8 +119,8 @@
 - ⚠️ **残留验证项**：华为测试账号当前无存量告警规则，CID 侧"规则×资源展开"
   仅有构造数据验证（RMS 概览与明细、CES 规则清单为真实实测）。有存量规则的
   账号首次同步后需核对展开行与合成行是否与云控制台一致。
-- 参数级错误（400）会直接失败；其余错误返回已收集部分，0 规则沿用既有
-  `warning` 兜底。
+- CID strict 模式下参数级/权限等错误均显式失败（任务 `failed`）；0 规则沿用
+  既有 `warning` 兜底。
 
 ---
 

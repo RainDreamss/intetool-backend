@@ -40,7 +40,7 @@ class ResourceSync(db.Model):
     error = Column(Text)
     cancel_requested = Column(Boolean, nullable=False, default=False)
 
-    # --- 一致性校验（防"假 0"：CID 权限/限流错误容错返回部分结果）---
+    # --- 一致性校验（双保险：strict 下 CIDError 显式失败，防云侧成功返回假 0/偏少）---
     expected_total = Column(Integer)              # 概览计数合计
     fetched_total = Column(Integer)               # 本轮明细拉取行数
     upserted_count = Column(Integer, default=0)   # 落库新增/更新行数

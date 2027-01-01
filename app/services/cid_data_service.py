@@ -18,8 +18,14 @@
 
 交付节奏（backup/plan/alarm_scan_implementation.md）：阿里/火山/腾讯/华为已交付
 （Phase 5 四云齐）；未知 provider 仍抛 ValidationError。
+
+错误策略（CID v2.4.0）：本层构造的每个客户端立即置 strict = True——参数级/服务未开通
+恒上抛，其余错误也显式上抛 CID*（不再容错返回部分结果），由任务状态机捕获并结构化
+落库（error 列经 format_cid_error）；资源中心状态探测是唯一例外（探测失败吞为 {}，
+不拦截同步，交一致性校验兜底）。
 """
 import asyncio
+import logging
 import math
 from collections import Counter
 from datetime import datetime, timezone
@@ -27,7 +33,12 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from cloudinstancehandler.common.exceptions import CIDError
+
 from app.exceptions import ValidationError
+from app.utils.cid_error import format_cid_error
+
+logger = logging.getLogger("app.cid_data_service")
 
 # 资源清单已支持的 provider（Phase 5 四云齐；新增顺序沿用既有习惯追加）
 RESOURCE_SYNC_SUPPORTED_PROVIDERS = ("aliyun", "volcengine", "tencentcloud", "huaweicloud")
@@ -203,11 +214,22 @@ def _aliyun_normalize_resource(r: Dict[str, Any]) -> Dict[str, Any]:
 
 def aliyun_resource_center_status(ak: str, sk: str) -> Dict[str, Any]:
     """探测资源中心开通状态。返回 {'ServiceStatus': 'Enabled'|'Disabled',
-    'InitialStatus': 'Pending'|'Finished'}；调用失败为 {}（CID 容错语义）。"""
+    'InitialStatus': 'Pending'|'Finished'}。
+
+    未开通时 API 正常返回 ServiceStatus='Disabled'（dict 判断不变）。客户端
+    strict=True，探测调用抛 CIDError（参数级/服务未开通/权限/网络/服务端等）
+    时记 WARNING 并返回 {}——探测失败不拦截同步，交给一致性校验兜底。
+    """
     from cloudinstancehandler.aliyun.Resource import Resource as AliyunResource
 
     client = AliyunResource(ak, sk)
-    return asyncio.run(client.fetch_service_status()) or {}
+    client.strict = True
+    try:
+        return asyncio.run(client.fetch_service_status()) or {}
+    except CIDError as exc:
+        logger.warning("aliyun resource center status probe failed: %s",
+                       format_cid_error(exc), extra={"cid_context": exc.to_dict()})
+        return {}
 
 
 def fetch_aliyun_resource_inventory(
@@ -229,6 +251,7 @@ def fetch_aliyun_resource_inventory(
 
     async def _fetch_all():
         client = AliyunResource(ak, sk)
+        client.strict = True
         by_type = await client.fetch_resource_counts(group_by_key="ResourceType")
         by_region = await client.fetch_resource_counts(group_by_key="Region")
         records = await client.fetch_instance_info(page_size=page_size, sleep_time=sleep_time)
@@ -254,19 +277,29 @@ def fetch_aliyun_resource_inventory(
 # Resource（SDK snake_case 13 列恒在）：resource_id/resource_name 直取；
 #   resource_type = f"{service}.{resource_type}"；region 直取；清单无 zone 字段。
 #   明细为覆盖语义且失败保留旧快照——只用返回值；平台调用不传 max_pages（拉全量）。
-# OBServer 吞一切异常（含 400）打印后 break，0 规则由 service 层 warning 兜底；
+# OBServer 客户端 strict=True：异常（含原吞掉的参数级/权限等）上抛 CIDError；
 #   展开表无 alarm_id 规范列（规则 ID 在原生 id 列），本层负责映射。
 
 def volcengine_resource_center_status(ak: str, sk: str) -> Dict[str, Any]:
     """探测火山引擎资源中心开通状态。返回 {'service_status': 'Enabled'|'Disabled',
-    'init_status': 'Pending'|...}；调用失败为 {}（CID 容错语义）。
+    'init_status': 'Pending'|...}。
+
+    未开通时 API 正常返回 service_status='Disabled'（dict 判断不变）。客户端
+    strict=True，探测调用抛 CIDError（参数级/服务未开通/权限/网络/服务端等）
+    时记 WARNING 并返回 {}——探测失败不拦截同步，交给一致性校验兜底。
 
     ⚠️ 与阿里不同：init_status='Pending' 期间清单查询已可用，不阻塞同步。
     """
     from cloudinstancehandler.volcengine.Resource import Resource as VolcResource
 
     client = VolcResource(ak, sk)
-    return asyncio.run(client.fetch_service_status()) or {}
+    client.strict = True
+    try:
+        return asyncio.run(client.fetch_service_status()) or {}
+    except CIDError as exc:
+        logger.warning("volcengine resource center status probe failed: %s",
+                       format_cid_error(exc), extra={"cid_context": exc.to_dict()})
+        return {}
 
 
 def _volcengine_normalize_resource(r: Dict[str, Any]) -> Dict[str, Any]:
@@ -321,6 +354,7 @@ def fetch_volcengine_resource_inventory(
 
     async def _fetch_all():
         client = VolcResource(ak, sk)
+        client.strict = True
         by_type = await client.fetch_resource_counts(group_by_key="ResourceType")
         by_region = await client.fetch_resource_counts(group_by_key="Region")
         records = await client.fetch_instance_info(page_size=page_size, sleep_time=sleep_time)
@@ -423,8 +457,9 @@ def fetch_volcengine_alarm_data(ak: str, sk: str, *, page_size: int = 100,
                                 region_id: str = "cn-beijing") -> Dict[str, Any]:
     """拉取火山引擎 OBServer 告警规则清单 + 关联展开（账号级一次拉全）。
 
-    OBServer.fetch_alarm_rules 吞一切异常（含 400）打印后 break，0 规则无法
-    区分"真无规则"与"权限/参数失败"——由 service 层 0 规则 warning 兜底。
+    客户端 strict=True：OBServer 异常（含参数级/权限/服务端等）显式上抛
+    CIDError，由任务状态机 failed 落库；0 规则（云侧成功返回空）仍由 service
+    层 warning 提示。
     展开基于同一客户端对象的规则清单（新建客户端 + 单次调用，铁律 3），结果
     取返回值（铁律 1）。sleep_time 保留在统一入口签名中；火山分页节奏由 CID
     内部控制（page_number 递增，无休眠参数）。
@@ -432,6 +467,7 @@ def fetch_volcengine_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     from cloudinstancehandler.volcengine.VolcObserve import OBServer as VolcOBServer
 
     client = VolcOBServer(ak, sk)
+    client.strict = True
     records = asyncio.run(client.fetch_alarm_rules(
         page_size=page_size, region_id=region_id))
     assoc_df = client.fetch_alarms_associated_resources()  # sync 纯本地
@@ -448,7 +484,7 @@ def fetch_volcengine_alarm_data(ak: str, sk: str, *, page_size: int = 100,
 # ---------------------------------------------------------------------------
 # Resource（cloudrc，PascalCase）：resource_name 取 ResourceAlias（无 ResourceName）；
 #   region 取 RegionCode、zone 取 ZoneCode；resource_type 形如 qcs::cvm::instance
-#   原样存；Uin 只进 raw。明细为覆盖语义且失败可能返回空/部分——只用返回值。
+#   原样存；Uin 只进 raw。明细为覆盖语义——只用返回值（strict 下失败显式上抛）。
 #   fetch_resource_counts 是客户端聚合（明细为空时自动先拉全量）——平台不调用，
 #   同步顺序为先拉明细、后在适配层本地聚合，避免明细双拉。
 # Monitor（账号级一次拉全）：策略记录的 Region 字段是**策略覆盖地域数组**；
@@ -501,8 +537,9 @@ def fetch_tencentcloud_resource_inventory(
     （instance_info 为空时会自动先拉全量明细）——平台不调用它，否则明细双拉。
     因此 expected_total 恒为 None：概数与 rows 同源，没有独立计数可比，
     一致性校验退化为「fetched=0 即视为可疑 failed」（cloud_resource_service
-    的 _consistency_verdict expected=None 分支）。未开通 cloudrc 时表现为
-    拉取报错或空结果，同样由该分支兜底。
+    的 _consistency_verdict expected=None 分支）。未开通 cloudrc 时拉取报错
+    在 strict 下显式上抛 CIDError（任务 failed）；若云侧返回成功空结果则由
+    该分支兜底。
 
     Returns:
         {'by_type': [...], 'by_region': [...], 'expected_total': None,
@@ -515,6 +552,7 @@ def fetch_tencentcloud_resource_inventory(
 
     async def _fetch_all():
         client = TencentResource(ak, sk)
+        client.strict = True
         return await client.fetch_instance_info(
             page_size=page_size, sleep_time=sleep_time)
 
@@ -626,12 +664,14 @@ def fetch_tencentcloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     DescribeBindingPolicyObjectList，策略数 × 对象分页）。service 层默认
     sleep_seconds=0，这里把展开间隔抬到 ≥0.2 秒防 N+1 限流（启动文建议），
     显式传更大值则尊重之。基于同一客户端对象的规则清单（新建客户端 + 单次
-    调用，铁律 3），结果取返回值（铁律 1）。参数级错误 CID 会直接 raise，
-    其余错误打印后返回已收集部分（0 规则由 service 层 warning 兜底）。
+    调用，铁律 3），结果取返回值（铁律 1）。客户端 strict=True：CIDError
+    （含参数级/权限/服务端等）显式上抛，由任务状态机 failed 落库；0 规则
+    （云侧成功返回空）由 service 层 warning 提示。
     """
     from cloudinstancehandler.tencentcloud.Monitor import Monitor as TencentMonitor
 
     client = TencentMonitor(ak, sk)
+    client.strict = True
     records = asyncio.run(client.fetch_alarm_rules(page_size=page_size))
     assoc_df = client.fetch_alarms_associated_resources(
         limit=page_size, sleep_time=max(sleep_time, 0.2))
@@ -650,8 +690,8 @@ def fetch_tencentcloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
 #   fetch_resources_summary 为服务端独立概览（provider→types→regions 三层嵌套
 #   展开为平表，每行含 region_id/count 与 provider/type/provider_type），是
 #   校验 expected_total 的有效数据源；fetch_instance_info 以 summary 为清单逐
-#   类型拉明细。summary 非 400 失败时返回空表、明细 5xx 容错返回已收集部分，
-#   任务层一致性校验兜底。region_id='global' 的全局资源原样保留。
+#   类型拉明细。客户端 strict=True：summary/明细失败显式上抛 CIDError，任务
+#   层一致性校验作为双保险兜底。region_id='global' 的全局资源原样保留。
 #   cdn.domains 的 id/name 返回不统一，沿老脚本语义对调（真实数据待复核）。
 # CES（逐地域 BasicCredentials）：规则按地域管理，fetch_alarm_rules 返回值
 #   不含 alarm_region_id（该列只在 CID 内部累积时附加），本层逐地域调用时自行
@@ -723,8 +763,9 @@ def fetch_huaweicloud_resource_inventory(
 
     summary 是服务端独立概览（CollectAllResourcesSummary），与明细是两次
     独立请求，因此 expected_total 校验有效（不同于腾讯的本地聚合概览）。
-    RMS 非 400 失败时 CID 打印后容错返回空/部分，由任务层一致性校验兜底：
-    概览有数而明细为 0 → failed，明显偏少 → partial。
+    客户端 strict=True：RMS 调用失败显式上抛 CIDError（任务 failed）；一致性
+    校验作为双保险兜底云侧成功返回空/偏少：概览有数而明细为 0 → failed，
+    明显偏少 → partial。
 
     Returns:
         {'by_type': [...], 'by_region': [...], 'expected_total': int|None,
@@ -736,6 +777,7 @@ def fetch_huaweicloud_resource_inventory(
     from cloudinstancehandler.hwyun.RMS import RMS as HuaweiRMS
 
     client = HuaweiRMS(ak, sk)
+    client.strict = True
     summary = client.fetch_resources_summary(region_id="cn-north-4")
     # summary 已缓存在客户端对象上，fetch_instance_info 不会重复拉概览
     records = client.fetch_instance_info(limit=page_size, sleep_time=sleep_time)
@@ -836,12 +878,14 @@ def fetch_aliyun_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     解析（无 N+1），基于同一客户端对象的规则清单——新建客户端 + 单次调用
     （铁律 3），展开结果取返回值（铁律 1）。
 
-    ⚠️ CID 对 CMS 业务码非 200（常见于权限不足）静默 break 返回空/部分，
-    本函数无法区分"真 0 规则"与"权限失败"——由 service 层落 warning 提示。
+    客户端 strict=True：CMS 业务码非 200 封装的 CIDBusinessError 与 SDK 异常
+    均显式上抛 CIDError，由任务状态机 failed 落库；0 规则（云侧成功返回空）
+    由 service 层落 warning 提示。
     """
     from cloudinstancehandler.aliyun.CMS import CMS as AliyunCMS
 
     client = AliyunCMS(ak, sk)
+    client.strict = True
     records = asyncio.run(client.fetch_alarm_rules(
         page_size=page_size, region_id=region_id, sleep_time=sleep_time))
     assoc_df = client.fetch_alarms_associated_resources()  # sync 纯本地
@@ -961,8 +1005,8 @@ def fetch_huaweicloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     新建一次），返回值自行归一化并注入来源地域。全部规则累积后再调一次
     fetch_alarms_associated_resources（N+1 逐规则，间隔下限 0.2 秒防限流，
     同腾讯先例）。展开行补 INSTANCE，再回读规则清单合成 ALL/GROUP 行。
-    参数级错误（400）CID 直接 raise；其余错误容错返回已收集部分（0 规则由
-    service 层 warning 兜底）。
+    客户端 strict=True：CES 调用失败显式上抛 CIDError，由任务状态机 failed
+    落库；0 规则（云侧成功返回空）由 service 层 warning 提示。
     """
     if not regions:
         raise ValidationError(
@@ -979,6 +1023,7 @@ def fetch_huaweicloud_alarm_data(ak: str, sk: str, *, page_size: int = 100,
     from cloudinstancehandler.hwyun.CES import CES as HuaweiCES
 
     client = HuaweiCES(ak, sk)
+    client.strict = True
     rules: List[Dict[str, Any]] = []
     for region in region_list:
         records = client.fetch_alarm_rules(region_id=region, limit=page_size)

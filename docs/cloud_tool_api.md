@@ -8,7 +8,10 @@
 云账号凭证来自 [cloud_account](./cloud_account_api.md) 模块（请求中的 `account_id` / `account_ids` 均为云账号记录的 `id`）。
 
 **部分成功模型**: 批量类接口（3/5/6）对多账号并发查询，单账号失败不影响其他账号 ——
-HTTP 层始终 200，失败账号在结果条目中以 `error` 字段标出。
+HTTP 层始终 200，失败账号在结果条目中以非空 `error` 字段标出（成功条目 `error` 为
+`null`）。单账号失败原因为上游云平台 `CIDError` 时，该行 `error` 为英文结构化摘要
+（形如 `CIDServerError: cloud=aliyun module=RAM method=... code=Fake.Code request_id=...:
+...`，实例字段按实际存在性输出），其余错误仍为原异常文本；审计日志同步记录成功账号数。
 
 ---
 
@@ -296,6 +299,11 @@ curl -X POST http://<host>:5000/api/cloud-tools/ip/location/batch-with-details \
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` |
 | 角色权限不足（如 user 调 RAM 批量查询） | 403 | `Insufficient_Permissions` |
 | 账号不存在（接口 2 未指定 `account` 且系统无火山云账号 / 接口 4） | 404 | `Resource_Not_Found` |
+| 上游云平台接口错误（接口 2 火山地域 / 接口 4 IP 实例查询，CID 客户端 strict 模式） | 502 | `Cloud_Upstream_Error`（`message` 为中文前缀 + 括号细节，如「云平台权限不足（aliyun，Forbidden.RAM）」，语义同 [cloud_monitor_api.md](./cloud_monitor_api.md)） |
+
+> 批量接口（3/5/6）**不因单账号云平台错误整体失败**：HTTP 仍为 200，失败行
+> `error` 非空且为该账号的错误摘要（`CIDError` 时含异常类名与 `code` 等结构化字段），
+> 其余账号结果正常返回。
 
 ---
 

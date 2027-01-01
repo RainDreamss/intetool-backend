@@ -45,7 +45,12 @@
 | 401 | `Missing_Token` / `Invalid_Token` | 未携带 Authorization 头 / Token 无效或过期（2026-11-28 起强制鉴权） |
 | 400 | `Validation_Error` | 账号不存在；阿里云/火山云缺少 `region_id`；`direction`/`statistics_approach`/`datetime` 取值非法；请求体缺必填字段；不支持的云厂商 |
 | 404 | `Resource_Not_Found` | 带宽包不存在（ID 或地域错误）；带宽包内无 EIP；查询时段无监控数据 |
+| 502 | `Cloud_Upstream_Error` | 上游云平台接口错误（CID 客户端 strict 模式）：权限不足 / 服务未开通 / 请求限流 / 网络异常 / 服务异常 / 业务错误 / 参数错误 / 其他接口异常；`message` 为中文前缀 + 括号细节（如「云平台权限不足（aliyun，Forbidden.RAM）」），`cloud`/`code` 缺失时省略对应细节 |
 | 500 | `Internal_Error` | 未预期的服务内部异常（全局异常处理器，`data` 含 `error_id`） |
+
+> ⚠️ 上游云平台错误会令**整次查询失败**（不再返回部分结果）：CID 客户端强制
+> `strict=True`，任一云 API 调用抛出 `CIDError` 即翻译为 502 `Cloud_Upstream_Error`。
+> 底层错误上下文（`cloud/module/method/code/request_id/region_id`）只记服务端日志，不回显。
 
 出错响应示例：
 

@@ -5,6 +5,17 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 
+from cloudinstancehandler.common.exceptions import (
+    CIDBusinessError,
+    CIDError,
+    CIDNetworkError,
+    CIDParameterError,
+    CIDPermissionError,
+    CIDRateLimitError,
+    CIDServerError,
+    CIDServiceNotEnabledError,
+)
+
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.services import cloud_monitor_service
@@ -32,6 +43,8 @@ def seed_account(app):
 def fake_monitor(monkeypatch):
     state = {
         "calls": [],
+        "instances": [],
+        "fetch_error": None,
         "bwp_info": pd.DataFrame([{"Bandwidth": 300, "Name": "示例带宽包"}]),
         "eips_df": pd.DataFrame([{"AllocationId": "eip-fake-1"}]),
         "eip_info": pd.DataFrame([{"AllocationId": "eip-fake-1"}]),
@@ -96,11 +109,15 @@ def fake_monitor(monkeypatch):
 
     class FakeAliyunBWP:
         def __init__(self, ak, sk):
+            self.strict = False
+            state["instances"].append(self)
             state["calls"].append(("AliyunBWP.init", ak, sk))
             self.instance_info = state["bwp_info"]
 
         async def fetch_instance_info(self, **kwargs):
             state["calls"].append(("AliyunBWP.fetch", kwargs))
+            if state["fetch_error"] is not None:
+                raise state["fetch_error"]
             return state["packages"]
 
         def extract_eip_from_ins_info(self):
@@ -108,6 +125,8 @@ def fake_monitor(monkeypatch):
 
     class FakeAliyunEIP:
         def __init__(self, ak, sk):
+            self.strict = False
+            state["instances"].append(self)
             state["calls"].append(("AliyunEIP.init", ak, sk))
             self.instance_info = state["eip_info"]
 
@@ -121,15 +140,21 @@ def fake_monitor(monkeypatch):
 
     class FakeHuaweiGBWP:
         def __init__(self, ak, sk):
+            self.strict = False
+            state["instances"].append(self)
             state["calls"].append(("HuaweiGBWP.init", ak, sk))
             self.instance_info = state["huawei_bwp_info"]
 
         def fetch_instance_info(self, **kwargs):
             state["calls"].append(("HuaweiGBWP.fetch", kwargs))
+            if state["fetch_error"] is not None:
+                raise state["fetch_error"]
             return state["huawei_packages"]
 
     class FakeHuaweiGEIP:
         def __init__(self, ak, sk):
+            self.strict = False
+            state["instances"].append(self)
             state["calls"].append(("HuaweiGEIP.init", ak, sk))
             self.instance_info = state["huawei_eip_info"]
 
@@ -143,11 +168,15 @@ def fake_monitor(monkeypatch):
 
     class FakeVolcBandwidthPackage:
         def __init__(self, ak, sk):
+            self.strict = False
+            state["instances"].append(self)
             state["calls"].append(("VolcBWP.init", ak, sk))
             self.instance_info = state["volc_bwp_info"]
 
         async def fetch_instance_info(self, **kwargs):
             state["calls"].append(("VolcBWP.fetch", kwargs))
+            if state["fetch_error"] is not None:
+                raise state["fetch_error"]
             return state["volc_packages"]
 
         async def get_eip_bandwidth_rank(self, **kwargs):
@@ -321,6 +350,8 @@ def test_bandwidth_rank_aliyun_success(client, user_headers, seed_account, fake_
     assert fake_monitor["time_range_args"]["end_datetime"] == datetime.strptime(
         query_dt, "%Y-%m-%dT%H:%M"
     )
+    assert fake_monitor["instances"]
+    assert all(inst.strict is True for inst in fake_monitor["instances"])
 
 
 def test_bandwidth_rank_huawei_success(client, user_headers, seed_account, fake_monitor):
@@ -342,6 +373,8 @@ def test_bandwidth_rank_huawei_success(client, user_headers, seed_account, fake_
     assert item["eip_address"] == "203.0.113.6"
     assert item["instance_type"] == "ECS"
     assert item["proportion"] == pytest.approx(20.0)
+    assert fake_monitor["instances"]
+    assert all(inst.strict is True for inst in fake_monitor["instances"])
 
 
 def test_bandwidth_rank_volc_success_and_region_required(
@@ -372,6 +405,8 @@ def test_bandwidth_rank_volc_success_and_region_required(
     assert item["eip_id"] == "eip-volc-1"
     assert item["eip_address"] == "203.0.113.7"
     assert item["proportion"] == pytest.approx(13.33)
+    assert fake_monitor["instances"]
+    assert all(inst.strict is True for inst in fake_monitor["instances"])
 
 
 # ---------------------------------------------------------------------------
@@ -470,3 +505,63 @@ def test_packages_aliyun_huawei_volc_success(
         "isp": "BGP",
         "region": "cn-beijing",
     }]}
+    assert len(fake_monitor["instances"]) == 3
+    assert all(inst.strict is True for inst in fake_monitor["instances"])
+
+
+# ---------------------------------------------------------------------------
+# CID v2.4.0 strict：上游 CIDError → 502 Cloud_Upstream_Error（中文消息）
+# ---------------------------------------------------------------------------
+
+_CID_TRANSLATION_CASES = [
+    (CIDPermissionError, "云平台权限不足"),
+    (CIDServiceNotEnabledError, "云服务未开通"),
+    (CIDRateLimitError, "云平台请求限流"),
+    (CIDNetworkError, "云平台网络异常"),
+    (CIDServerError, "云平台服务异常"),
+    (CIDBusinessError, "云平台业务错误"),
+    (CIDParameterError, "云平台参数错误"),
+    (CIDError, "云平台接口异常"),
+]
+
+
+@pytest.mark.parametrize("exc_cls,prefix", _CID_TRANSLATION_CASES)
+def test_bandwidth_rank_cid_error_translated_to_502(
+    client, user_headers, seed_account, fake_monitor, exc_cls, prefix
+):
+    seed_account("pytest-cm-rank-cid-err", "aliyun")
+    fake_monitor["fetch_error"] = exc_cls(
+        "fake upstream failure", cloud="aliyun", module="CBWP",
+        method="fetch_instance_info", code="Fake.Code",
+        request_id="fake-req-001", region_id="cn-fake-1",
+    )
+    resp = client.post(
+        "/api/cloud-monitor/bandwidth-rank",
+        headers=user_headers,
+        json=_bandwidth_payload("pytest-cm-rank-cid-err"),
+    )
+    assert resp.status_code == 502, resp.get_json()
+    body = resp.get_json()
+    assert body["code"] == "Cloud_Upstream_Error"
+    assert body["message"] == f"{prefix}（aliyun，Fake.Code）"
+    assert body["data"] is None
+
+
+def test_packages_cid_error_translated_to_502_and_none_code_omitted(
+    client, user_headers, seed_account, fake_monitor
+):
+    seed_account("pytest-cm-pkg-cid-err", "aliyun")
+    fake_monitor["fetch_error"] = CIDPermissionError(
+        "fake denied", cloud="aliyun", module="CBWP",
+        method="fetch_instance_info", code=None,
+        request_id="fake-req-002", region_id="cn-fake-1",
+    )
+    resp = client.post(
+        "/api/cloud-monitor/packages",
+        headers=user_headers,
+        json={"account": "pytest-cm-pkg-cid-err", "region_id": "cn-hangzhou"},
+    )
+    assert resp.status_code == 502, resp.get_json()
+    body = resp.get_json()
+    assert body["code"] == "Cloud_Upstream_Error"
+    assert body["message"] == "云平台权限不足（aliyun）"

@@ -2,6 +2,8 @@
 覆盖批量查云用户、火山地域、IP 实例/定位入口校验与路由→service 链路。"""
 import pytest
 
+from cloudinstancehandler.common.exceptions import CIDPermissionError, CIDServerError
+
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.services import cloud_tool_service
@@ -42,6 +44,7 @@ def _make_user_client(namespace, result=None, error=None):
 
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+            self.strict = False
             type(self).instances.append(self)
 
         async def fetch_users_batch_async(self, user_names, **kwargs):
@@ -197,6 +200,10 @@ def test_batch_ram_users_all_providers_normalized(
     assert fake_clients["VolcIAM"].calls[0][1]["max_concurrency"] == app.config[
         "CLOUD_TOOL_MAX_CONCURRENCY"
     ]
+    # CID v2.4.0：四类客户端构造后均置 strict=True
+    for cls in fake_clients.values():
+        assert cls.instances
+        assert all(inst.strict is True for inst in cls.instances)
 
 
 def test_batch_ram_users_partial_failure_and_invalid_accounts(
@@ -255,6 +262,7 @@ def fake_volc_ecs(monkeypatch):
     class FakeVolcECS:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+            self.strict = False
             state["instances"].append(self)
 
         async def fetch_regions(self, raw_data=False):
@@ -289,6 +297,7 @@ def test_volcengine_regions_sorted_and_account_selection(
         "access_key": "fake-ak-not-real", "secret_key": "fake-sk-not-real",
     }
     assert fake_volc_ecs["calls_raw_data"] is True
+    assert fake_volc_ecs["instances"][0].strict is True
 
     by_account = client.get(
         "/api/cloud-tools/volcengine/regions?account=pytest-ct-volc-region",
@@ -441,6 +450,7 @@ def fake_antiddos(monkeypatch):
     class FakeAntiDDoS:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
+            self.strict = False
             state["instances"].append(self)
 
         async def fetch_eip_location_batch_async(self, **kwargs):
@@ -506,6 +516,7 @@ def test_ip_location_batch_success_and_invalid_accounts(
     assert fake_antiddos["instances"][0].kwargs == {
         "access_key": "fake-ak-not-real", "secret_key": "fake-sk-not-real",
     }
+    assert fake_antiddos["instances"][0].strict is True
     assert fake_antiddos["calls"][0] == {
         "ip_addresses": ["203.0.113.5"],
         "region_id": "cn-hangzhou",
@@ -559,3 +570,157 @@ def test_ip_location_with_details_fallback_mapping(
     assert item["target_instance_name"] == "实例名"
     assert item["instance_type"] == "eip"
     assert item["region_id"] == "cn-hangzhou"
+
+
+# ---------------------------------------------------------------------------
+# CID v2.4.0 strict：按账号容错保留，CIDError 行级 error 用结构化英文摘要
+# ---------------------------------------------------------------------------
+
+def test_batch_ram_users_cid_error_row_structured(
+    client, admin_headers, seed_account, fake_clients
+):
+    aliyun_id = seed_account("pytest-ct-cid-row", "aliyun")
+    fake_clients["RAM"]._error = CIDServerError(
+        "fake upstream failure", cloud="aliyun", module="RAM",
+        method="fetch_users_batch_async", code="Fake.Code",
+        request_id="fake-req-001", region_id=None,
+    )
+    resp = client.post(
+        "/api/cloud-tools/ram/users/batch",
+        headers=admin_headers,
+        json={"account_ids": [aliyun_id], "user_names": ["u1"]},
+    )
+    # 批次仍 200，单账号失败在行内 error 标出
+    assert resp.status_code == 200, resp.get_json()
+    row = resp.get_json()["data"][0]
+    assert row["users"] == []
+    assert row["error"] == (
+        "CIDServerError: cloud=aliyun module=RAM method=fetch_users_batch_async "
+        "code=Fake.Code request_id=fake-req-001: fake upstream failure"
+    )
+    assert fake_clients["RAM"].instances[0].strict is True
+
+
+def test_ip_location_batch_cid_error_row_structured(
+    client, user_headers, seed_account, fake_antiddos
+):
+    aliyun_id = seed_account("pytest-ct-loc-cid-row", "aliyun")
+    fake_antiddos["error"] = CIDPermissionError(
+        "fake permission denied", cloud="aliyun", module="AntiDDoS",
+        method="fetch_eip_location_batch_async", code="Fake.Code",
+        request_id="fake-req-002", region_id=None,
+    )
+    resp = client.post(
+        "/api/cloud-tools/ip/location/batch",
+        headers=user_headers,
+        json={"account_ids": [aliyun_id], "ip_addresses": ["203.0.113.5"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    row = resp.get_json()["data"][0]
+    assert row["items"] == []
+    assert row["error"].startswith("CIDPermissionError: ")
+    assert "cloud=aliyun" in row["error"]
+    assert "code=Fake.Code" in row["error"]
+    assert "fake permission denied" in row["error"]
+
+
+def test_ip_location_with_details_cid_error_row_structured(
+    client, user_headers, seed_account, fake_antiddos, monkeypatch
+):
+    aliyun_id = seed_account("pytest-ct-detail-cid-row", "aliyun")
+    fake_antiddos["result"] = [{
+        "InstanceId": "i-fake-1", "InstanceType": "eip",
+        "InternetIp": "203.0.113.5", "Region": "cn-hangzhou",
+    }]
+
+    def boom(**kwargs):
+        raise CIDServerError(
+            "fake detail failure", cloud="aliyun", module="EIP",
+            method="fetch_instance_info", code="Fake.Detail",
+            request_id="fake-req-003", region_id="cn-hangzhou",
+        )
+
+    monkeypatch.setattr(cloud_tool_service, "_query_ip_instance_info_internal", boom)
+    resp = client.post(
+        "/api/cloud-tools/ip/location/batch-with-details",
+        headers=user_headers,
+        json={"account_ids": [aliyun_id], "ip_addresses": ["203.0.113.5"]},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    row = resp.get_json()["data"][0]
+    assert row["error"].startswith(
+        "Query details for region cn-hangzhou failed: CIDServerError: ")
+    assert "code=Fake.Detail" in row["error"]
+    assert "request_id=fake-req-003" in row["error"]
+
+
+def test_query_ip_internal_aliyun_client_strict(monkeypatch):
+    from types import SimpleNamespace
+
+    created = []
+
+    class FakeEIP:
+        def __init__(self, ak, sk):
+            self.ak = ak
+            self.sk = sk
+            self.strict = False
+            created.append(self)
+
+        async def fetch_instance_info(self, **kwargs):
+            return []
+
+    monkeypatch.setattr(cloud_tool_service, "AliyunEIP", FakeEIP)
+    account = SimpleNamespace(ak="fake-ak-not-real", sk="fake-sk-not-real",
+                              cloud_provider="aliyun")
+    items = cloud_tool_service._query_ip_instance_info_internal(
+        account=account, ip_version="ipv4", region_id="cn-hangzhou",
+        instance_ids=["eip-fake-1"],
+    )
+    assert items == []
+    assert len(created) == 1 and created[0].strict is True
+
+
+def test_volcengine_regions_cid_error_translated_to_502(
+    client, admin_headers, seed_account, fake_volc_ecs
+):
+    seed_account("pytest-ct-volc-region-cid", "volcengine")
+    fake_volc_ecs["error"] = CIDPermissionError(
+        "fake permission denied", cloud="volcengine", module="ECS",
+        method="fetch_regions", code="Fake.Code",
+        request_id="fake-req-004", region_id=None,
+    )
+    resp = client.get("/api/cloud-tools/volcengine/regions", headers=admin_headers)
+    assert resp.status_code == 502, resp.get_json()
+    body = resp.get_json()
+    assert body["code"] == "Cloud_Upstream_Error"
+    assert body["message"] == "云平台权限不足（volcengine，Fake.Code）"
+    assert fake_volc_ecs["instances"][0].strict is True
+
+
+def test_query_ip_instances_cid_error_translated_to_502(
+    client, user_headers, seed_account, monkeypatch
+):
+    aliyun_id = seed_account("pytest-ct-ip-cid", "aliyun")
+
+    def boom(**kwargs):
+        raise CIDServerError(
+            "fake upstream failure", cloud="aliyun", module="EIP",
+            method="fetch_instance_info", code="Fake.Code",
+            request_id="fake-req-005", region_id="cn-hangzhou",
+        )
+
+    monkeypatch.setattr(cloud_tool_service, "_query_ip_instance_info_internal", boom)
+    resp = client.post(
+        "/api/cloud-tools/ip/instances",
+        headers=user_headers,
+        json={
+            "account_id": aliyun_id,
+            "ip_version": "ipv4",
+            "region_id": "cn-hangzhou",
+            "instance_ids": ["fake-eip-1"],
+        },
+    )
+    assert resp.status_code == 502, resp.get_json()
+    body = resp.get_json()
+    assert body["code"] == "Cloud_Upstream_Error"
+    assert body["message"] == "云平台服务异常（aliyun，Fake.Code）"

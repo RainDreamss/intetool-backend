@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from cloudinstancehandler.common.exceptions import CIDBusinessError
+
 from app import db
 from app.dao.cloud_account_dao import CloudAccountDAO
 from app.models.alarm_rule import AlarmRule, AlarmRuleResource, AlarmRuleSync
@@ -552,3 +554,24 @@ def test_list_syncs_status_filter(app, client, admin_headers, aliyun_account):
     assert bad.status_code == 400
     assert bad.get_json()['code'] == 'Validation_Error'
     assert bad.get_json()['data']['errors'][0]['field'] == 'status'
+
+
+def test_sync_cid_error_fails_with_structured_error(
+        app, client, admin_headers, aliyun_account, patched_cid):
+    def boom():
+        raise CIDBusinessError(
+            'fake business failure', cloud='aliyun', module='CMS',
+            method='fetch_alarm_rules', code='Fake.Code',
+            request_id='fake-req-001', region_id=None)
+
+    patched_cid['fetch'] = boom
+    body = post_sync_with_retry(client, admin_headers, ACCT)
+    sync = wait_sync(client, admin_headers, body['data']['id'])
+    assert sync['status'] == 'failed'
+    # region_id=None 字段跳过，其余字段顺序固定
+    assert sync['error'] == (
+        'CIDBusinessError: cloud=aliyun module=CMS method=fetch_alarm_rules '
+        'code=Fake.Code request_id=fake-req-001: fake business failure'
+    )
+    with app.app_context():
+        assert AlarmRule.query.filter_by(account_en_name=ACCT).count() == 0

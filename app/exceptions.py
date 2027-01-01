@@ -42,6 +42,11 @@ class AuthorizationError(BusinessLogicError):
     def __init__(self, error_code: str = 'Insufficient_Permission', message: str = '权限不足'):
         super().__init__(status_code=403, error_code=error_code, message=message)
 
+class CloudUpstreamError(BusinessLogicError):
+    """上游云平台接口故障（CIDError 翻译后的用户可见业务异常，502）"""
+    def __init__(self, message: str = "云平台接口异常"):
+        super().__init__(status_code=502, error_code="Cloud_Upstream_Error", message=message)
+
 # SSH Remote Host Exceptions
 class SSHAuthError(BusinessLogicError):
     def __init__(self, message: str = "SSH 认证失败"):
