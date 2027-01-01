@@ -16,10 +16,13 @@ from app.utils.ping_util import ping_ip
 from app.utils import dns_util
 from sqlalchemy.exc import SQLAlchemyError
 from app.exceptions import ResourceNotFoundError, ValidationError, DatabaseError
+from settings import Settings
 
-# 全服共享的 ping 并发额度：最多 30 个并发拨测任务
+_settings = Settings()
+
+# 全服共享的 ping 并发额度：默认最多 30 个并发拨测任务（settings.ping_max_concurrency）
 # 超限立即返回 429（非阻塞），由前端决定重试节奏，避免请求在服务端排队堆积
-_PING_SEMAPHORE = threading.BoundedSemaphore(30)
+_PING_SEMAPHORE = threading.BoundedSemaphore(_settings.ping_max_concurrency)
 
 class OPSystemService:
     _dao = OPSystemDAO()
@@ -319,13 +322,13 @@ class OPSystemService:
 
     # 批量拨测中，单个 IP 等待全局并发额度的最长时间（秒）。
     # 等不到则该 IP 返回受限错误条目，不拖垮整批请求
-    _PING_SLOT_WAIT_SEC = 2
+    _PING_SLOT_WAIT_SEC = _settings.ping_slot_wait_seconds
 
-    # 单批线程池上限，与全局并发额度（30）对齐：
+    # 单批线程池上限，与全局并发额度（默认 30）对齐：
     # 批量 ≤30 个 IP 时一波并发完成；31~50 个时超出部分在池内排队，
     # 前一波释放额度后自动补位（分批执行），避免自己挤爆信号量导致
     # 大量 Too_Many_Ping_Tasks。跨请求争抢仍由信号量 + 等待超时兜底
-    _PING_MAX_WORKERS = 30
+    _PING_MAX_WORKERS = _settings.ping_max_workers
 
     @classmethod
     def ping_hosts(cls, request: PingHostsRequest) -> List[PingResultItem]:
@@ -363,7 +366,7 @@ class OPSystemService:
 
     # DNS 检查的线程池上限：DNS 查询是轻量 UDP 请求（无子进程），
     # 20 并发下 100 个主机最坏情况（全部超时2s）约 10 秒内返回
-    _DNS_MAX_WORKERS = 20
+    _DNS_MAX_WORKERS = _settings.dns_max_workers
 
     @classmethod
     def check_hosts_dns(cls, request: DnsCheckRequest) -> dict:

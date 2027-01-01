@@ -70,6 +70,53 @@ class Settings(BaseSettings):
     # --- 开关 ---
     enable_debug_log: bool = True
 
+    # --- 日志轮转与文件名（app/utils/logger.py）---
+    # 磁盘预算按 100MB × (backup_count + 1) 计算：主/调试各 6 份、审计 8 份
+    log_max_bytes: int = 104857600          # 单文件轮转阈值（字节），100MB
+    log_backup_count: int = 5               # 主/调试日志备份份数（不含当前文件）
+    log_audit_max_bytes: int = 104857600    # 审计日志单文件轮转阈值（字节），100MB
+    log_audit_backup_count: int = 7         # 审计日志备份份数（不含当前文件）
+    log_file_name: str = "InteTool.log"
+    log_debug_file_name: str = "InteTool_Debug.log"
+    log_audit_file_name: str = "InteTool_Audit.log"
+
+    # --- 认证（app/services/auth_service.py）---
+    jwt_expire_hours: int = 24              # JWT 有效期（小时），expires_in = 该值 × 3600
+
+    # --- 网络拨测 / 连接超时与并发（dns_util / ping_util / op_system_service / remote_host_service）---
+    dns_default_server: str = "223.5.5.5"   # 默认 DNS 服务器（system=强制系统解析器由请求参数指定）
+    dns_timeout_seconds: int = 2            # 单次 DNS 查询超时（秒）
+    dns_max_workers: int = 20               # 批量 DNS 检查线程池上限
+    ping_default_count: int = 3             # ping 默认探测包数量
+    ping_default_wait_seconds: int = 1      # ping 单包等待响应超时（秒）
+    ping_slot_wait_seconds: int = 2         # 批量拨测等待全局并发额度的最长时间（秒）
+    ping_max_concurrency: int = 30          # 全服共享 ping 并发额度
+    ping_max_workers: int = 30              # 单批 ping 线程池上限
+    ssh_connect_timeout_seconds: int = 10   # 远程主机 SSH 建连超时（秒）
+
+    # --- 云监控 / 云工具查询参数 ---
+    cloud_monitor_start_offset_minutes: int = 5   # 带宽排行查询时间窗口起始偏移（分钟）
+    cloud_tool_query_limit: int = 15              # 腾讯云批量查用户每账号 limit
+    cloud_tool_max_concurrency: int = 10          # 火山引擎批量查用户并发上限
+
+    # --- 数据库连接池 ---
+    db_pool_recycle_seconds: int = 3600     # 业务库与 OP 老库连接回收间隔（秒）
+
+    # --- admin 引导（首次启动创建默认管理员）---
+    admin_bootstrap_username: str = "admin"
+    admin_bootstrap_nickname: str = "管理员"
+    admin_bootstrap_email: str = "admin@example.com"
+    admin_bootstrap_password_length: int = 12
+    admin_bootstrap_password_with_special: bool = False
+
+    # --- 阿里云地域缓存（app/utils/aliyun_regions.py）---
+    aliyun_regions_upgrade_cooldown_seconds: int = 300   # 兜底态尝试实时升级的最小间隔（秒）
+
+    # --- 邮件轮询超时（app/services/email_poll_service.py，协议级安全阀）---
+    email_imap_timeout_seconds: int = 30          # IMAP 连接/操作超时（秒）
+    email_ding_http_timeout_seconds: int = 10     # 钉钉 webhook HTTP 超时（秒）
+    email_translate_http_timeout_seconds: int = 15  # 翻译库 HTTP 超时（秒）
+
     # --- 云数据同步（资产清单/告警规则同步任务）---
     # 明细行数低于概览计数 ×(1-容忍度) 时任务标记 partial（CID 权限/限流错误
     # 会容错返回部分结果，"假 0/假全量"必须显式警示，见交接文档 2.5-1）

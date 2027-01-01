@@ -12,6 +12,12 @@ import shutil
 import subprocess
 from typing import Dict, Optional
 
+from settings import Settings
+
+_settings = Settings()
+PING_DEFAULT_COUNT = _settings.ping_default_count
+PING_DEFAULT_WAIT_SECONDS = _settings.ping_default_wait_seconds
+
 # Linux ping 输出解析
 _LOSS_RE = re.compile(r'(\d+(?:\.\d+)?)% packet loss')
 _RECV_RE = re.compile(r'(\d+) received')
@@ -36,7 +42,8 @@ def _result(ip: str, error: Optional[str] = None, **kw) -> Dict:
     return base
 
 
-def ping_ip(ip: str, count: int = 3, wait_sec: int = 1) -> Dict:
+def ping_ip(ip: str, count: int = PING_DEFAULT_COUNT,
+            wait_sec: int = PING_DEFAULT_WAIT_SECONDS) -> Dict:
     """
     对单个 IPv4 地址执行 ping 拨测。
 

@@ -21,7 +21,7 @@ class BandwidthQueryRequest(BaseModel):
     keyword: str = Field("", description="实例名称关键字过滤")
     match_type: str = Field("contain", description="匹配类型：prefix（前缀匹配）或 contain（包含匹配）")
     region_id: Optional[str] = Field(None, description="地域ID（阿里云、火山云需要；华为云全球带宽包不需要）")
-    statistics_approach: str = Field("max", description="统计方式：last（最新值）、max（最大值）、min（最小值）、avg（平均值）、max_95（95分位值）、sum（总和）、all（全部）")
+    statistics_approach: str = Field("max", description="统计方式：last（最新值）、max（最大值）、min（最小值）、avg（平均值）、max_95（95分位值）、sum（总和）")
 
     @field_validator('direction')
     def validate_direction(cls, v):

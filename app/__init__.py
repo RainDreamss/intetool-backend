@@ -105,16 +105,20 @@ def create_app(config_name=None):
 
         # 确保 admin 用户存在
         from app.dao.user_dao import UserDAO
-        admin_user = UserDAO.get_user_by_username('admin')
+        admin_username = app.config["ADMIN_BOOTSTRAP_USERNAME"]
+        admin_user = UserDAO.get_user_by_username(admin_username)
         if not admin_user:
             from app.utils.funcs import generate_password
-            temp_password = generate_password(length=12, with_special=False)
+            temp_password = generate_password(
+                length=app.config["ADMIN_BOOTSTRAP_PASSWORD_LENGTH"],
+                with_special=app.config["ADMIN_BOOTSTRAP_PASSWORD_WITH_SPECIAL"],
+            )
             try:
                 UserDAO.create_user(
-                    username='admin',
+                    username=admin_username,
                     password=temp_password,
-                    usernick="管理员",
-                    email='admin@example.com',
+                    usernick=app.config["ADMIN_BOOTSTRAP_NICKNAME"],
+                    email=app.config["ADMIN_BOOTSTRAP_EMAIL"],
                     role='admin'
                 )
                 # 必须显式 commit：UserDAO.create_user 的 docstring 约定

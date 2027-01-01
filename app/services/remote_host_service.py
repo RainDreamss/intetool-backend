@@ -6,6 +6,8 @@ import shlex
 from typing import Optional, Dict, Any, List, Tuple
 from contextlib import contextmanager
 
+from flask import current_app
+
 from app.dao.remote_hosts_dao import RemoteHostDAO
 from app.utils.hosts_parser import is_valid_ipv4, parse_hosts_content, parse_hosts_input
 from app.utils.audit_logger import log_user_action
@@ -59,7 +61,7 @@ class RemoteHostService:
             "hostname": remote.host,
             "username": remote.username,
             "port": remote.port or 22,
-            "timeout": 10,
+            "timeout": current_app.config["SSH_CONNECT_TIMEOUT_SECONDS"],
         }
         if (remote.auth_type or 'password') == 'key':
             connect_kwargs["pkey"] = RemoteHostService._load_private_key(remote.private_key)

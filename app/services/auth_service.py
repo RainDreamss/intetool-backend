@@ -166,7 +166,8 @@ class AuthService:
                 message='Invalid credentials'
             )
         
-        exp = datetime.now(timezone.utc) + timedelta(hours=24)
+        expire_hours = current_app.config["JWT_EXPIRE_HOURS"]
+        exp = datetime.now(timezone.utc) + timedelta(hours=expire_hours)
         token = jwt.encode({
             'user_id': user_obj.id,
             'exp': exp
@@ -175,7 +176,7 @@ class AuthService:
         return {
             "access_token": token,
             "token_type": "Bearer",
-            "expires_in": 86400,
+            "expires_in": expire_hours * 3600,
             "user": UserResponse.model_validate(user_obj).model_dump(mode="json")
         }
 

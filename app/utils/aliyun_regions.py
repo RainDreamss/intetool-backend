@@ -16,9 +16,11 @@ import json
 import time
 from pathlib import Path
 
+from settings import Settings
+
 FALLBACK_FILE = Path(__file__).resolve().parent.parent / "data" / "aliyun_regions_fallback.json"
 # 兜底态下尝试实时升级的最小间隔（秒）：避免坏凭证时每个请求都打云 API
-UPGRADE_COOLDOWN = 300
+UPGRADE_COOLDOWN = Settings().aliyun_regions_upgrade_cooldown_seconds
 
 
 def _load_fallback():

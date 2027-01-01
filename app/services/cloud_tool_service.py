@@ -1,6 +1,7 @@
 # app/service/cloud_tool_service.py
 import asyncio
 from typing import List, Dict, Any, Optional
+from flask import current_app
 from cloudinstancehandler.aliyun.RAM import RAM
 from cloudinstancehandler.hwyun.IAM import IAM as HwyunIAM
 from cloudinstancehandler.tencentcloud.CAM import CAM
@@ -136,11 +137,14 @@ def batch_query_users_by_account_ids_async(
                 coro = client.fetch_users_batch_async(user_names)
             elif account.cloud_provider == "tencentcloud":
                 client = CAM(access_key=account.ak, secret_key=account.sk)
-                coro = client.fetch_users_batch_async(user_names, limit=15)
+                coro = client.fetch_users_batch_async(
+                    user_names, limit=current_app.config["CLOUD_TOOL_QUERY_LIMIT"])
             elif account.cloud_provider == "volcengine":
                 # 火山引擎需要指定 region_id
                 client = VolcIAM(access_key=account.ak, secret_key=account.sk, region_id="cn-beijing")
-                coro = client.fetch_users_batch_async(user_names, max_concurrency=10)
+                coro = client.fetch_users_batch_async(
+                    user_names,
+                    max_concurrency=current_app.config["CLOUD_TOOL_MAX_CONCURRENCY"])
 
             tasks.append(coro)
             metadata_list.append({

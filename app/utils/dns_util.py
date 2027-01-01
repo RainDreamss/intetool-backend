@@ -14,9 +14,13 @@ from typing import Dict, List, Optional, Tuple
 import dns.resolver
 import dns.exception
 
-# 默认优先使用的公司内部 DNS；不可用时自动回退系统解析器
-DEFAULT_CUSTOM_DNS = "223.5.5.5"  # 2026-11-18 脱敏：原默认公司内网DNS已移除，改为公共DNS
-DEFAULT_TIMEOUT_SEC = 2
+from settings import Settings
+
+_settings = Settings()
+
+# 默认优先使用的公共 DNS；不可用时自动回退系统解析器
+DEFAULT_CUSTOM_DNS = _settings.dns_default_server  # 2026-11-18 脱敏：原默认公司内网DNS已移除，改为公共DNS
+DEFAULT_TIMEOUT_SEC = _settings.dns_timeout_seconds
 
 
 def _resolve_via_system(name: str) -> List[str]:

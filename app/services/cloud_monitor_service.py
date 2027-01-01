@@ -264,7 +264,10 @@ class CloudMonitorService:
         if eip_client.instance_info.empty:
             raise ResourceNotFoundError("EIP information of the shared bandwidth package")
 
-        time_range = get_time_range(start_offset_minutes=5, end_datetime=query_time)
+        time_range = get_time_range(
+            start_offset_minutes=current_app.config["CLOUD_MONITOR_START_OFFSET_MINUTES"],
+            end_datetime=query_time,
+        )
         df_rank = asyncio.run(
             eip_client.get_eip_bandwidth_rank(
                 time_range=time_range,
@@ -325,8 +328,11 @@ class CloudMonitorService:
         
         eip_client.fetch_instance_info(bandwidth_id_list=[bwp_id], auto_accumulate=True)
 
-        time_range = get_time_range(start_offset_minutes=5, end_datetime=query_time)
-        
+        time_range = get_time_range(
+            start_offset_minutes=current_app.config["CLOUD_MONITOR_START_OFFSET_MINUTES"],
+            end_datetime=query_time,
+        )
+
         if eip_client.instance_info.empty:
             raise ResourceNotFoundError("IPs in the Huawei Cloud shared bandwidth")
             
@@ -395,7 +401,10 @@ class CloudMonitorService:
         cbwp_name = str(cbwp_info.get('bandwidth_package_name', '') or '')
 
         # 火山云 get_eip_bandwidth_rank 内部已完成 EIP 展开、指标拉取与绑定信息补充
-        time_range = get_time_range(start_offset_minutes=5, end_datetime=query_time)
+        time_range = get_time_range(
+            start_offset_minutes=current_app.config["CLOUD_MONITOR_START_OFFSET_MINUTES"],
+            end_datetime=query_time,
+        )
         df_rank = asyncio.run(
             bwp_client.get_eip_bandwidth_rank(
                 time_range=time_range,

@@ -54,19 +54,22 @@ from app.models.email_forwarder import (
     NotificationBot,
     ShieldRule,
 )
+from settings import Settings
 
 logger = logging.getLogger("app.email_poll")
 
-# 两个超时是协议级安全阀，不是用户可调的业务配置，故不放进 settings：
+# 三个超时是协议级安全阀（默认值声明在 settings.py，经 Settings 读取；
+# 模块级常量保留供现有调用点与测试引用）：
 # - IMAP 连接若没有超时，坏网络会让单轮轮询永久挂起；调度器 max_instances=1
 #   会让后续触发一直跳过，邮件轮询等于停摆；
 # - 钉钉 HTTP 同理，且错误通知本身也走这条发送链路，不能无限等。
-IMAP_TIMEOUT_SECONDS = 30
-DING_HTTP_TIMEOUT_SECONDS = 10
+_settings = Settings()
+IMAP_TIMEOUT_SECONDS = _settings.email_imap_timeout_seconds
+DING_HTTP_TIMEOUT_SECONDS = _settings.email_ding_http_timeout_seconds
 
 # translate 库（3.8.0）内部 HTTP 调用全部不带 timeout，端点挂起会永久阻塞
 # 轮询线程（max_instances=1 下等于整个邮件轮询停摆），构造后注入此默认值
-TRANSLATE_HTTP_TIMEOUT_SECONDS = 15
+TRANSLATE_HTTP_TIMEOUT_SECONDS = _settings.email_translate_http_timeout_seconds
 
 # 钉钉 markdown 单条消息的协议硬顶（与 bot.max_message_bytes 是两道独立限制）
 DING_MESSAGE_HARD_LIMIT_BYTES = 14000

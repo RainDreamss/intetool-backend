@@ -4,13 +4,14 @@ from sqlalchemy import create_engine, text
 from config import OP_SYSTEM_DB_URI
 from sqlalchemy.exc import SQLAlchemyError
 from app.schemas.op_system_schema import extract_ipv6_addresses
+from settings import Settings
 
 class OPSystemDAO:
     def __init__(self):
         self._engine = create_engine(
             OP_SYSTEM_DB_URI,
             pool_pre_ping=True,
-            pool_recycle=3600,
+            pool_recycle=Settings().db_pool_recycle_seconds,
             echo=False
         )
 

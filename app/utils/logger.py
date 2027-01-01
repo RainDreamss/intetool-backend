@@ -134,34 +134,37 @@ def _setup_logging(app):
     #
     # ⚠️ RotatingFileHandler 的实际占用是 maxBytes × (backupCount + 1)，
     #    因为 backupCount 只数**备份**，不含当前正在写的那个活动文件。
-    #    所以 BACKUP_COUNT=5 对应 6 个文件、AUDIT_BACKUP_COUNT=7 对应 8 个文件。
-    #    调这两个常量时请按 +1 换算，否则容易超出磁盘预算。
+    #    所以 LOG_BACKUP_COUNT=5 对应 6 个文件、LOG_AUDIT_BACKUP_COUNT=7 对应 8 个文件。
+    #    调这两个配置时请按 +1 换算，否则容易超出磁盘预算。
     #
-    # 注意 100MB = 100 * 1024 * 1024 = 104857600。
+    # 注意 100MB = 100 * 1024 * 1024 = 104857600（settings.py 默认值）。
     # 此处曾长期写作 10485760（= 10MB）却注释为「100 MB」，实际留存只有 50MB，
     # 修正时勿再混淆这两个数。
-    MAX_BYTES = 104857600    # 100 * 1024 * 1024 = 100 MB
-    BACKUP_COUNT = 5         # +1 当前文件 = 6 份 -> 主日志与 Debug 日志各 600MB
-
-    AUDIT_MAX_BYTES = 104857600    # 100 MB
-    AUDIT_BACKUP_COUNT = 7         # +1 当前文件 = 8 份 -> 审计日志 800MB
+    # 轮转阈值与文件名均在 settings.py 声明，经 create_app 注入 app.config。
+    max_bytes = app.config['LOG_MAX_BYTES']
+    backup_count = app.config['LOG_BACKUP_COUNT']
+    audit_max_bytes = app.config['LOG_AUDIT_MAX_BYTES']
+    audit_backup_count = app.config['LOG_AUDIT_BACKUP_COUNT']
+    main_log_name = app.config['LOG_FILE_NAME']
+    debug_log_name = app.config['LOG_DEBUG_FILE_NAME']
+    audit_log_name = app.config['LOG_AUDIT_FILE_NAME']
 
     root_logger = logging.getLogger('app')
     root_logger.setLevel(logging.DEBUG if app.debug else logging.INFO)
     root_logger.handlers.clear()
 
     # 主日志文件（不含traceback）
-    main_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], 'InteTool.log'))
-    main_handler = RotatingFileHandler(main_log_file, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding='utf-8')
+    main_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], main_log_name))
+    main_handler = RotatingFileHandler(main_log_file, maxBytes=max_bytes, backupCount=backup_count, encoding='utf-8')
     # 使用文本格式，但不输出 exception（即使有 exc_info）
     main_handler.setFormatter(UnifiedFormatter(format_style='json', show_exception=False))
-    main_handler.setLevel(logging.INFO)  
+    main_handler.setLevel(logging.INFO)
     root_logger.addHandler(main_handler)
 
     # 调试日志文件（含traceback）
     if app.config.get('ENABLE_DEBUG_LOG', False) or app.debug:
-        debug_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], 'InteTool_Debug.log'))
-        debug_handler = RotatingFileHandler(debug_log_file, maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding='utf-8')
+        debug_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], debug_log_name))
+        debug_handler = RotatingFileHandler(debug_log_file, maxBytes=max_bytes, backupCount=backup_count, encoding='utf-8')
         # 使用文本格式，且显示 exception
         debug_handler.setFormatter(UnifiedFormatter(format_style='text', show_exception=True))
         debug_handler.setLevel(logging.DEBUG)  
@@ -187,10 +190,10 @@ def _setup_logging(app):
     #   审计记录**不再出现在** InteTool.log / InteTool_Debug.log 中，
     #   原先 `grep action= log/InteTool.log` 的查询方式失效，
     #   需改为查 log/InteTool_Audit.log；依赖审计字段的看板/告警规则也要同步指向新文件。
-    audit_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], 'InteTool_Audit.log'))
+    audit_log_file = os.path.abspath(os.path.join(app.config['LOG_DIR'], audit_log_name))
     audit_handler = RotatingFileHandler(
-        audit_log_file, maxBytes=AUDIT_MAX_BYTES,
-        backupCount=AUDIT_BACKUP_COUNT, encoding='utf-8'
+        audit_log_file, maxBytes=audit_max_bytes,
+        backupCount=audit_backup_count, encoding='utf-8'
     )
     # JSON 格式：审计日志的典型消费方式是导入 ELK/SIEM 做合规检索，结构化优于纯文本。
     # show_exception=False：失败原因已由 log_user_action 的 error 字段承载，不需要 traceback。

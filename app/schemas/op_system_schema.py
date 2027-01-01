@@ -4,6 +4,10 @@ from typing import List, Optional
 import re
 import ipaddress
 
+from settings import Settings
+
+_PING_DEFAULT_COUNT = Settings().ping_default_count
+
 
 def extract_ipv6_addresses(text: Optional[str]) -> List[str]:
     """
@@ -244,7 +248,7 @@ class PingHostsRequest(BaseModel):
     不影响同批其他 IP。
     """
     ips: List[str]
-    count: int = Field(default=3, ge=1, le=5, description="每个IP发送的探测包数量")
+    count: int = Field(default=_PING_DEFAULT_COUNT, ge=1, le=5, description="每个IP发送的探测包数量")
 
     @field_validator('ips', mode='before')
     def validate_ips(cls, v: List[str]) -> List[str]:
