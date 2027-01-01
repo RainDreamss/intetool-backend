@@ -446,3 +446,40 @@ def test_audit_log_user_action_called(monkeypatch, client, admin_headers,
     assert create_call['details']['account_en_name'] == ACCT
     assert create_call['details']['resource_id'] == RID
     assert create_call['details']['expires_at'].endswith('+00:00')
+
+def test_list_shields_resource_id_exact_filter(client, admin_headers, accounts, app):
+    """resource_id 精确过滤：按键定位单行（前端行内续期/解除不再拉页扫描）。"""
+    seed_shield(app, RID)
+    seed_shield(app, 'i-pytestfake0002')
+    seed_shield(app, 'i-pytestfake0003', status='revoked')
+    seed_shield(app, 'i-pytestfake0004',
+                expires_at=_utcnow() - timedelta(days=1))
+
+    resp = client.get(
+        f'/api/scan-shields?account_en_name={ACCT}&status=all&resource_id={RID}',
+        headers=admin_headers)
+    assert resp.status_code == 200
+    data = resp.get_json()['data']
+    assert data['pagination']['total'] == 1
+    assert data['items'][0]['resource_id'] == RID
+
+    # 到期派生行（库内 active）也能按键定位——行内续期的主场景
+    resp = client.get(
+        f'/api/scan-shields?account_en_name={ACCT}&status=all'
+        '&resource_id=i-pytestfake0004', headers=admin_headers)
+    data = resp.get_json()['data']
+    assert data['pagination']['total'] == 1
+    assert data['items'][0]['effective_status'] == 'expired'
+
+    # 与 status 过滤叠加：revoked 行在 active 视图下查不到
+    resp = client.get(
+        f'/api/scan-shields?account_en_name={ACCT}&status=active'
+        '&resource_id=i-pytestfake0003', headers=admin_headers)
+    assert resp.get_json()['data']['pagination']['total'] == 0
+
+    # 不存在的 resource_id → 空列表（200），不是 404
+    resp = client.get(
+        f'/api/scan-shields?account_en_name={ACCT}&resource_id=i-no-such',
+        headers=admin_headers)
+    assert resp.status_code == 200
+    assert resp.get_json()['data']['pagination']['total'] == 0

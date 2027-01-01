@@ -916,11 +916,12 @@ class ScanShieldService:
 
     @classmethod
     def list_shields(cls, account_en_name: Optional[str], status: str,
-                     page: int, per_page: int
+                     page: int, per_page: int,
+                     resource_id: Optional[str] = None
                      ) -> Tuple[List[ScanShieldResponse], int]:
         shields, total = ScanShieldDAO.list_shields(
             account_en_name=account_en_name, status=status,
-            page=page, per_page=per_page)
+            page=page, per_page=per_page, resource_id=resource_id)
         now = _utcnow()
         return [ScanShieldResponse(**ScanShieldDAO.serialize(s, now))
                 for s in shields], total

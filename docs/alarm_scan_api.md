@@ -467,7 +467,7 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 `(account_en_name, resource_id)`：账号英文名全局唯一、一账号一厂商，天然支持
 多云/多账号；`resource_name` 只是入库快照，仅展示用，不参与匹配。
 
-- `GET /api/scan-shields` —— 列表（全角色；`account_en_name` / `status` 筛选 + 分页，统一 `items`+`pagination` 外壳）
+- `GET /api/scan-shields` —— 列表（全角色；`account_en_name` / `status` / `resource_id` 筛选 + 分页，统一 `items`+`pagination` 外壳）。`resource_id` 为精确匹配（≤255 字符），供按键定位单行（如行内续期/解除前回查屏蔽行），与其余筛选 AND 叠加；无匹配返回空列表而非 404
 - `POST /api/scan-shields` —— 创建/复活（`admin`/`oper`，201）
 - `PUT /api/scan-shields/<id>` —— 更新（`admin`/`oper`）
 - `DELETE /api/scan-shields/<id>` —— 手动解除（`admin`/`oper`，软删保留行）

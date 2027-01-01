@@ -293,7 +293,8 @@ def list_scan_shields():
     query = ScanShieldListQuery(**request.args)
     items, total = ScanShieldService.list_shields(
         account_en_name=query.account_en_name, status=query.status,
-        page=query.page, per_page=query.per_page)
+        page=query.page, per_page=query.per_page,
+        resource_id=query.resource_id)
     return api_response_pagination(items=items, total=total,
                                    page=query.page, per_page=query.per_page)
 

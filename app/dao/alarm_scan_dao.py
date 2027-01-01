@@ -278,12 +278,15 @@ class ScanShieldDAO:
     @staticmethod
     def list_shields(account_en_name: Optional[str] = None,
                      status: str = 'all',
-                     page: int = 1, per_page: int = 20
+                     page: int = 1, per_page: int = 20,
+                     resource_id: Optional[str] = None
                      ) -> Tuple[List[ScanShield], int]:
         now = _utcnow()
         query = ScanShield.query
         if account_en_name:
             query = query.filter_by(account_en_name=account_en_name)
+        if resource_id:
+            query = query.filter_by(resource_id=resource_id)
         if status == 'active':
             query = query.filter(
                 ScanShield.status == 'active',

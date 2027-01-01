@@ -248,6 +248,8 @@ class ScanShieldUpdateRequest(BaseModel):
 
 class ScanShieldListQuery(PaginationQuery):
     account_en_name: Optional[str] = Field(default=None, max_length=100)
+    resource_id: Optional[str] = Field(default=None, max_length=255,
+                                       description="资源 ID 精确过滤（按键定位单行用）")
     status: Literal['active', 'expired', 'released', 'revoked', 'all'] = 'all'
 
 
