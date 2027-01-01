@@ -34,6 +34,11 @@ env.bak/
 venv.bak/
 
 # ======================
+# Node（误入本仓的前端工具缓存，如 vitest 在错误 cwd 跑出的 node_modules/.vitest-cache）
+# ======================
+node_modules/
+
+# ======================
 # IDE / Editors
 # ======================
 .idea/
