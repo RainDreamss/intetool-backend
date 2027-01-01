@@ -354,6 +354,33 @@ def test_create_password_without_password_rejected(client, admin_headers):
 
 
 # ---------------------------------------------------------------------------
+# 分页参数校验（越界/非法 → 400，不再静默截断/回退默认）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('query', [
+    'per_page=101',
+    'per_page=abc',
+    'page=0',
+])
+def test_list_remote_hosts_invalid_pagination_rejected(client, query):
+    resp = client.get(f'/api/remotehosts?{query}')
+    assert resp.status_code == 400, resp.get_json()
+    body = resp.get_json()
+    assert body['code'] == 'Validation_Error'
+    assert body['data']['errors']
+
+
+def test_search_hosts_per_page_over_500_rejected(client, admin_headers):
+    resp = client.post('/api/remotehosts/search', json={
+        'host_id': 1, 'hostname': 'web01', 'per_page': 501,
+    }, headers=admin_headers)
+    assert resp.status_code == 400, resp.get_json()
+    body = resp.get_json()
+    assert body['code'] == 'Validation_Error'
+    assert any(e['field'] == 'per_page' for e in body['data']['errors'])
+
+
+# ---------------------------------------------------------------------------
 # update 合并态校验
 # ---------------------------------------------------------------------------
 

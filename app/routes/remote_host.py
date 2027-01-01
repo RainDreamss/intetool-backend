@@ -3,7 +3,9 @@ from flask import request, Blueprint
 from app.services.remote_host_service import RemoteHostService
 from app.services.auth_service import require_auth, require_role
 from app.utils.api_response import api_response
+from app.schemas.common_schema import PaginationQuery
 from app.schemas.remote_host_schema import (
+    HostsPaginationRequest,
     RemoteHostCreateRequest,
     RemoteHostUpdateRequest
 )
@@ -14,39 +16,33 @@ from app.exceptions import ValidationError
 bp = Blueprint('remote_host', __name__, url_prefix='/api')
 
 
-def _safe_int(value, default=1, min_val=1, max_val=500):
-    try:
-        val = int(value)
-        return max(min_val, min(val, max_val))
-    except (TypeError, ValueError):
-        return default
-
-
 # ==================== REMOTE HOST METADATA CRUD ====================
 
 @bp.route('/remotehosts', methods=['GET'])
 def list_remote_hosts():
     """分页获取远程主机列表"""
+    # 分页参数走通用 PaginationQuery：page ≥ 1、per_page 1-100，
+    # 越界/非法由全局 handler 渲染为 400 Validation_Error（Pydantic 结构化 errors）。
+    pagination = PaginationQuery(**request.args)
+
     host = request.args.get('host')
     username = request.args.get('username')
     remark = request.args.get('remark')
-    page = _safe_int(request.args.get('page'), default=1)
-    per_page = _safe_int(request.args.get('per_page'), default=20, max_val=100)
 
     hosts, total = RemoteHostService.list_remote_hosts(
         host=host,
         username=username,
         remark=remark,
-        page=page,
-        per_page=per_page
+        page=pagination.page,
+        per_page=pagination.per_page
     )
     return api_response(data={
         "items": [h.model_dump(mode="json") for h in hosts],
         "pagination": {
-            "page": page,
-            "per_page": per_page,
+            "page": pagination.page,
+            "per_page": pagination.per_page,
             "total": total,
-            "total_pages": (total + per_page - 1) // per_page
+            "total_pages": (total + pagination.per_page - 1) // pagination.per_page
         }
     })
 
@@ -114,15 +110,14 @@ def read_remote_hosts():
         raise ValidationError('缺少必填参数 host_id')
 
     host_id = data['host_id']
-    page = _safe_int(data.get('page'), default=1)
-    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
+    pagination = HostsPaginationRequest(**data)
 
     operator_id = getattr(request, 'current_user_id', None)
 
     result = RemoteHostService.read_hosts(
         host_id=host_id,
-        page=page,
-        per_page=per_page,
+        page=pagination.page,
+        per_page=pagination.per_page,
         operator_id=operator_id,
     )
     return api_response(data=result)
@@ -195,8 +190,7 @@ def search_remote_hosts():
 
     base_domain = data.get('base_domain')
     fuzzy = bool(data.get('fuzzy', False))
-    page = _safe_int(data.get('page'), default=1)
-    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
+    pagination = HostsPaginationRequest(**data)
 
     operator_id = getattr(request, 'current_user_id', None)
 
@@ -206,8 +200,8 @@ def search_remote_hosts():
         hostname=hostname,
         base_domain=base_domain,
         fuzzy=fuzzy,
-        page=page,
-        per_page=per_page,
+        page=pagination.page,
+        per_page=pagination.per_page,
         operator_id=operator_id,
     )
     return api_response(code='success', data=result)
@@ -228,12 +222,12 @@ def batch_search_remote_hosts():
     hostname_list = data.get('hostname_list')
     base_domain = data.get('base_domain')
     fuzzy = bool(data.get('fuzzy', False))
-    page = _safe_int(data.get('page'), default=1)
-    per_page = _safe_int(data.get('per_page'), default=100, max_val=500)
 
     # 参数校验：至少提供 ip_list 或 hostname_list
     if not ip_list and not hostname_list:
         raise ValidationError(message="请至少提供 'ip_list' 或 'hostname_list' 之一")
+
+    pagination = HostsPaginationRequest(**data)
 
     operator_id = getattr(request, 'current_user_id', None)
 
@@ -243,8 +237,8 @@ def batch_search_remote_hosts():
         hostname_list=hostname_list,
         base_domain=base_domain,
         fuzzy=fuzzy,
-        page=page,
-        per_page=per_page,
+        page=pagination.page,
+        per_page=pagination.per_page,
         operator_id=operator_id,
     )
     return api_response(code='success', data=result)

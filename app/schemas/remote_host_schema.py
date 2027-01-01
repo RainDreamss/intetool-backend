@@ -62,6 +62,16 @@ class RemoteHostBaseSchema(BaseModel):
 
 # ==================== REQUEST SCHEMAS ====================
 
+class HostsPaginationRequest(BaseModel):
+    """POST 族 hosts 翻页参数（read / search / batch-search）。
+
+    上限 500 为前端导出逐页拉全量依赖的既有契约，保持不变；
+    越界或非法值由 Field 约束拦截，经全局 handler 渲染为 400 Validation_Error。
+    """
+    page: int = Field(default=1, ge=1, description="页码，从1开始")
+    per_page: int = Field(default=100, ge=1, le=500, description="每页数量，1-500")
+
+
 class RemoteHostCreateRequest(RemoteHostBaseSchema):
     host: str
     username: str

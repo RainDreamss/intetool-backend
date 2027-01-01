@@ -159,16 +159,16 @@ def list_nodes():
 def search_hosts_by_node():
     """
     按节点（机房）分页查询该节点下的所有主机资产
-    Request JSON: { "node_id": 217, "page": 1, "per_page": 50 }
+    Request JSON: { "node_id": 217, "page": 1, "per_page": 100 }
     Response: 与 /hosts/by-desc 及其他列表接口一致的分页结构
     {
         "code": "success",
         "data": {
             "items": [ {...}, ... ],
-            "pagination": { "page": 1, "per_page": 50, "total": 1234, "total_pages": 25 }
+            "pagination": { "page": 1, "per_page": 100, "total": 1234, "total_pages": 13 }
         }
     }
-    说明: per_page 上限 50；COUNT + LIMIT 两条 SQL 实测合计约 300ms（t_host_info 8万行/10.8MB）
+    说明: per_page 上限 100（与 by-desc 对齐）；COUNT + LIMIT 两条 SQL 实测合计约 300ms（t_host_info 8万行/10.8MB）
     """
     data = request.get_json()
     if not data:

@@ -65,7 +65,8 @@
 ```
 
 - `items[]`: 每行为一条记录，`hostname` 只取该行**第一个主机名**（忽略别名）
-- `pagination.per_page`: 默认 100，上限 **500**（超出自动截断）；`page` 最小 1（非法值静默取默认）
+- 分页参数（`page` / `per_page`）：`page` ≥ 1（默认 1），`per_page` 1 ~ **500**（默认 100）；越界或非法值返回 400 `Validation_Error`（Pydantic 结构化 `data.errors`），不再静默截断或回退默认。分页校验语义与通用列表接口一致（凭证列表见 1. 使用通用 `PaginationQuery`，上限 100）
+- **500 上限是有意的分档设计，勿当疑点收敛**：hosts 文件可达数万行（搜索为拉全量后内存过滤），大页减少浏览/导出轮次；前端导出按 500 逐页拉全量（早年 `page_size=total` 超 500 被静默截断导致导出漏行，遂改逐页）、批量搜索界面与 OPQuery 均按 500 契约。扫描 findings / 规则关联行同属 500 档（大结果集），普通列表为 100 档。降低 hosts 上限会破坏前端导出契约
 
 ### 0.4 raw_data 输入格式（bulk-add / bulk-delete）
 
@@ -80,6 +81,8 @@
 - 一行含多个主机名时，**每个主机名各生成一条记录**（上例 `web01`、`api` 两条）
 - 传 `base_domain`（如 `"example.com"`）时，未包含该域名的主机名自动拼接为 FQDN（`web01` → `web01.example.com`）
 - 解析不到有效记录 → 400 `Validation_Error`（message 为 `未解析到有效记录` 或 `解析输入数据失败: ...`）
+- **IP 校验为严格 IPv4**：采用 `ipaddress.IPv4Address` 严格解析，拒绝前导零（如 `010.1.1.1`，glibc 会按八进制解析而指向错误地址）、正负号、空白、下划线、全角数字等非规范形式（批量增删时该条记录判为 `failed`，reason 为 `IP 格式无效`）
+- **边界注记**：历史宽松期写入 `/etc/hosts` 的非规范 IP 行，批量删除时会被判为 `failed`（`IP 格式无效`）而无法按原 IP 匹配删除，需在目标机手工清理
 
 ### 0.5 认证方式与 sudo 语义
 
@@ -106,8 +109,8 @@
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |------|------|:----:|------|------|
-| `page` | int | ❌ | 1 | 页码（非法值静默回退默认） |
-| `per_page` | int | ❌ | 20 | 每页数量，上限 100 |
+| `page` | int | ❌ | 1 | 页码，≥ 1；越界/非法 → 400 `Validation_Error` |
+| `per_page` | int | ❌ | 20 | 每页数量，1–100；越界/非法 → 400 `Validation_Error` |
 | `host` | string | ❌ | — | 按主机地址过滤 |
 | `username` | string | ❌ | — | 按 SSH 用户名过滤 |
 | `remark` | string | ❌ | — | 按备注过滤 |
@@ -181,7 +184,7 @@
   ```json
   { "host_id": 3, "page": 1, "per_page": 100 }
   ```
-- **说明**: 过滤注释行与空行后按行分页（`per_page` 默认 100，上限 500）
+- **说明**: 过滤注释行与空行后按行分页（`page` 默认 1，`per_page` 默认 100，上限 500；越界/非法 → 400 `Validation_Error`）
 - **Response**: `data` 结构见 0.3；`total` 为有效行总数
 
 ### 7. 批量添加 hosts 记录
@@ -252,7 +255,7 @@
 | `hostname` | string | 二选一 | 主机名；提供 `base_domain` 时按 `hostname.base_domain` 匹配 |
 | `base_domain` | string | ❌ | 拼接基础域名 |
 | `fuzzy` | bool | ❌ | 默认 false。见下方匹配规则 |
-| `page` / `per_page` | int | ❌ | 默认 1 / 100（上限 500） |
+| `page` / `per_page` | int | ❌ | 默认 1 / 100（`page` ≥ 1，`per_page` 1–500；越界/非法 → 400 `Validation_Error`） |
 
 **匹配规则**（服务端拉取全部有效行后内存过滤，IP 与 hostname 条件为 **AND** 关系）:
 
@@ -278,7 +281,7 @@
 | `host_id` | int | ✅ | 缺失 → 400 `Validation_Error`（message：`缺少必填参数 host_id`） |
 | `ip_list` | list[str] | 二选一 | 与 `hostname_list` 至少提供一个，否则 400 `Validation_Error` |
 | `hostname_list` | list[str] | 二选一 | 同上；`base_domain` 对列表内每个主机名生效 |
-| `base_domain` / `fuzzy` / `page` / `per_page` | — | ❌ | 语义同接口 9 |
+| `base_domain` / `fuzzy` / `page` / `per_page` | — | ❌ | 语义同接口 9（分页越界/非法 → 400 `Validation_Error`） |
 
 - **匹配规则**: 行命中 `ip_list` 中**任一** IP，且命中 `hostname_list` 中**任一**主机名（AND 关系；单侧未提供时该侧视为全命中）；精确/模糊语义同接口 9
 - **Response**: `data` 结构见 0.3，合并所有命中结果统一分页
@@ -317,6 +320,7 @@ curl -X POST http://<host>:5000/api/remotehosts/batch-search \
 | search 未提供 ip/hostname 条件 | 400 | `Validation_Error` | 9 |
 | batch-search 两个列表均未提供 | 400 | `Validation_Error` | 10 |
 | raw_data 解析失败 / 无有效记录 | 400 | `Validation_Error` | 7、8 |
+| 分页参数越界/非法（`page` < 1、`per_page` 超上限或非整数） | 400 | `Validation_Error` | 1、6、9、10 |
 | SSH 认证失败（存储的凭证过期） | 400 | `SSH_Auth_Failed` | 6–10 |
 | 参数校验失败（host 格式等） | 400 | `Validation_Error` | 3、4 |
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` | 写操作 |

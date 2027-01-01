@@ -23,6 +23,12 @@ def test_is_valid_ipv4_accepts_valid(ip):
         "1.2.3.a",
         "abc",
         "::1",
+        # 宽松 int() 曾放行、严格 IPv4 必须拒绝的非规范形式
+        " 1.2.3.4",
+        "+1.2.3.4",
+        "01.02.03.04",
+        "1_0.2.3.4",
+        "１.2.3.4",
     ],
 )
 def test_is_valid_ipv4_rejects_invalid(ip):

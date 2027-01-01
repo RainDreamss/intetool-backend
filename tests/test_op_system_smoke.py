@@ -312,19 +312,19 @@ def test_list_nodes_and_ftype_mapping(client, user_headers, fake_dao):
 
 def test_search_hosts_by_node_pagination(client, user_headers, fake_dao):
     fake_dao.node_result = {
-        "results": [host_row("web01")], "total": 51, "page": 2, "per_page": 50,
+        "results": [host_row("web01")], "total": 101, "page": 2, "per_page": 100,
     }
     resp = client.post(
         "/api/op-system/hosts/by-node",
         headers=user_headers,
-        json={"node_id": 217, "page": 2, "per_page": 50},
+        json={"node_id": 217, "page": 2, "per_page": 100},
     )
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["data"]["pagination"] == {
-        "page": 2, "per_page": 50, "total": 51, "total_pages": 2,
+        "page": 2, "per_page": 100, "total": 101, "total_pages": 2,
     }
-    assert ("node", 217, 2, 50) in fake_dao.calls
+    assert ("node", 217, 2, 100) in fake_dao.calls
 
     # 空结果也保留 total（DAO 返回 total 计数）
     fake_dao.node_result = {"results": [], "total": 0, "page": 1, "per_page": 20}
@@ -337,7 +337,7 @@ def test_search_hosts_by_node_pagination(client, user_headers, fake_dao):
 
     for bad_payload in [
         {"node_id": -1},
-        {"node_id": 217, "per_page": 51},
+        {"node_id": 217, "per_page": 101},
         {"node_id": 217, "page": 0},
         {},
     ]:

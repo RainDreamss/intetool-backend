@@ -121,7 +121,7 @@ class SearchHostsByNodeRequest(BaseModel):
     """按节点（机房）ID 分页查询主机资产"""
     node_id: int = Field(..., ge=0, description="节点ID（t_host_info.Fnote_id）")
     page: int = Field(default=1, ge=1, description="页码，从1开始")
-    per_page: int = Field(default=20, ge=1, le=50, description="每页数量，最大50")
+    per_page: int = Field(default=20, ge=1, le=100, description="每页数量，最大100")
 
 class SearchHostsByNamesRequest(BaseModel):
     hostnames: List[str]

@@ -1,16 +1,20 @@
 # app/utils/hosts_parser.py
+import ipaddress
 import re
 from typing import List, Dict, Optional
 
 def is_valid_ipv4(ip: str) -> bool:
-    """校验 IPv4 地址格式"""
+    """校验 IPv4 地址格式（严格点分十进制）。
+
+    使用 ipaddress.IPv4Address 而非 split+int：拒绝前导零（如 010.1.1.1，
+    glibc inet_aton 会按八进制解析导致指向错误地址）、正负号、空白、
+    下划线、全角数字等 int() 宽松接受的非规范形式。
+    """
     if not ip or not isinstance(ip, str):
         return False
-    parts = ip.split('.')
-    if len(parts) != 4:
-        return False
     try:
-        return all(0 <= int(part) <= 255 for part in parts)
+        ipaddress.IPv4Address(ip)
+        return True
     except ValueError:
         return False
 

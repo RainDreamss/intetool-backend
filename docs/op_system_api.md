@@ -200,12 +200,12 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Method**: `POST`
 - **Body**:
   ```json
-  { "node_id": 217, "page": 1, "per_page": 50 }
+  { "node_id": 217, "page": 1, "per_page": 100 }
   ```
 - **参数**:
   - `node_id` (int, required): 节点 ID，取值来自 `GET /nodes` 接口
   - `page`: ≥ 1，默认 1
-  - `per_page`: 1 ~ **50**，默认 20
+  - `per_page`: 1 ~ **100**，默认 20
 - **说明**: 返回该节点下所有主机（含服务器、交换机、虚拟机、配件等全部资产），
   按主机 ID 升序稳定分页
 - **Response**: 结构同 by-desc（`data.items` + `data.pagination` 标准分页外壳）
