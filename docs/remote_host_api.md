@@ -24,8 +24,8 @@
   "port": 22,
   "auth_type": "password",
   "remark": "DNS 主节点",
-  "created_at": "2026-09-01T10:00:00",
-  "updated_at": "2026-09-20T15:30:00"
+  "created_at": "2026-09-01T10:00:00+00:00",
+  "updated_at": "2026-09-20T15:30:00+00:00"
 }
 ```
 
@@ -55,7 +55,7 @@
 
 ### 0.3 hosts 记录与分页结构
 
-hosts 操作接口（5–9）的响应 `data` 统一为：
+读取/搜索类 hosts 操作接口（接口 6、9、10）的响应 `data` 统一为（bulk-add / bulk-delete 的 `data.results` 见第 7、8 节）：
 
 ```json
 {
@@ -79,7 +79,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 
 - 一行含多个主机名时，**每个主机名各生成一条记录**（上例 `web01`、`api` 两条）
 - 传 `base_domain`（如 `"example.com"`）时，未包含该域名的主机名自动拼接为 FQDN（`web01` → `web01.example.com`）
-- 解析不到有效记录 → 400 `Invalid_Input`
+- 解析不到有效记录 → 400 `Validation_Error`（message 为 `未解析到有效记录` 或 `解析输入数据失败: ...`）
 
 ### 0.5 认证方式与 sudo 语义
 
@@ -155,6 +155,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
   { "password": "NewSshPass456", "remark": "DNS 主节点（已换密）" }
   ```
 - **说明**: 未提供任何有效字段时直接返回当前对象（不算错误）；改动导致 `host + username` 重复 → 409
+- 切换 `auth_type` 时目标认证方式必须已有可用凭证（库内已有或本次请求提供）：切到 `key` 无 `private_key` / 切到 `password` 无 `password` → 400 `Validation_Error`
 - **Response**: `data` 为更新后的主机凭证对象
 
 ### 5. 删除主机凭证
@@ -195,7 +196,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
-| `host_id` | int | ✅ | 目标主机凭证 ID，缺失 → 400 `Missing_Params` |
+| `host_id` | int | ✅ | 目标主机凭证 ID，缺失 → 400 `Validation_Error`（message：`缺少必填参数 host_id、raw_data`） |
 | `raw_data` | string | ✅ | 多行文本，格式见 0.4 |
 | `base_domain` | string | ❌ | 自动拼接到主机名（已含该域名的不重复拼接） |
 
@@ -232,7 +233,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - **Response**: `message` 为 `批量删除完成`，`data.results` 结构同上：
   - `skipped`: `记录不存在`
   - `failed`: IP 格式无效 / 删除失败
-- **特殊错误**: 本接口 SSH 认证失败或连接失败 → **400 `SSH_Error`**（message 含具体原因）
+- **SSH 错误**（与其余 hosts 接口一致）：认证失败 → 400 `SSH_Auth_Failed`；连接/命令执行失败 → 503 `Service_Unavailable`（message 含具体原因）
 
 ### 9. 单条件搜索 hosts 记录
 
@@ -246,8 +247,8 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
-| `host_id` | int | ✅ | 缺失 → 400 `Missing_Params` |
-| `ip` | string | 二选一 | 与 `hostname` 至少提供一个，否则 400 `Missing_Query` |
+| `host_id` | int | ✅ | 缺失 → 400 `Validation_Error`（message：`缺少必填参数 host_id`） |
+| `ip` | string | 二选一 | 与 `hostname` 至少提供一个，否则 400 `Validation_Error`（message：`请至少提供 ip 或 hostname 之一`） |
 | `hostname` | string | 二选一 | 主机名；提供 `base_domain` 时按 `hostname.base_domain` 匹配 |
 | `base_domain` | string | ❌ | 拼接基础域名 |
 | `fuzzy` | bool | ❌ | 默认 false。见下方匹配规则 |
@@ -274,7 +275,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
-| `host_id` | int | ✅ | 缺失 → 400 `Missing_Params` |
+| `host_id` | int | ✅ | 缺失 → 400 `Validation_Error`（message：`缺少必填参数 host_id`） |
 | `ip_list` | list[str] | 二选一 | 与 `hostname_list` 至少提供一个，否则 400 `Validation_Error` |
 | `hostname_list` | list[str] | 二选一 | 同上；`base_domain` 对列表内每个主机名生效 |
 | `base_domain` / `fuzzy` / `page` / `per_page` | — | ❌ | 语义同接口 9 |
@@ -312,17 +313,17 @@ curl -X POST http://<host>:5000/api/remotehosts/batch-search \
 
 | 场景 | HTTP | `code` | 适用接口 |
 |------|------|--------|----------|
-| Body 缺少 `host_id`（或 `raw_data`） | 400 | `Missing_Params` | 6–10 |
-| search 未提供 ip/hostname 条件 | 400 | `Missing_Query` | 9 |
+| Body 缺少 `host_id`（或 `raw_data`） | 400 | `Validation_Error` | 6–10 |
+| search 未提供 ip/hostname 条件 | 400 | `Validation_Error` | 9 |
 | batch-search 两个列表均未提供 | 400 | `Validation_Error` | 10 |
-| raw_data 解析失败 / 无有效记录 | 400 | `Invalid_Input` | 7、8 |
-| SSH 认证失败（存储的凭证过期） | 400 | `SSH_Auth_Failed`（接口 8 为 `SSH_Error`） | 6–10 |
+| raw_data 解析失败 / 无有效记录 | 400 | `Validation_Error` | 7、8 |
+| SSH 认证失败（存储的凭证过期） | 400 | `SSH_Auth_Failed` | 6–10 |
 | 参数校验失败（host 格式等） | 400 | `Validation_Error` | 3、4 |
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` | 写操作 |
 | 角色权限不足 | 403 | `Insufficient_Permissions` | 写操作 |
 | `host_id` 对应凭证不存在 | 404 | `Resource_Not_Found` | 2、4–10 |
 | `host + username` 重复 | 409 | `Conflict` | 3、4 |
-| SSH 连接失败 / 超时（接口 8 除外） | 503 | `Service_Unavailable` | 6、7、9、10 |
+| SSH 连接失败 / 超时 | 503 | `Service_Unavailable` | 6–10 |
 
 ---
 

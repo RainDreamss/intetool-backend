@@ -21,9 +21,9 @@
   "email": "zhangsan@example.com",
   "descript": "网络组运维",
   "is_active": true,
-  "created_at": "2026-09-01T10:00:00",
-  "updated_at": "2026-09-20T15:30:00",
-  "last_login_at": "2026-09-24T09:12:33"
+  "created_at": "2026-09-01T10:00:00+00:00",
+  "updated_at": "2026-09-20T15:30:00+00:00",
+  "last_login_at": "2026-09-24T09:12:33+00:00"
 }
 ```
 
@@ -81,7 +81,7 @@
 - **限制**:
   - `old_password`: 1–128 字符，必须与当前密码一致
   - `new_password`: 满足 0.2 密码强度规则
-- **Response**: `data` 为更新后的用户对象；旧密码错误 → 400 `Validation_Error`
+- **Response**: `data` 为更新后的用户对象；旧密码错误 → 409 `Conflict`（message：`原密码错误`）
 
 ---
 
@@ -107,7 +107,7 @@
 | `username` | string | ❌ | — | 按用户名过滤（模糊） |
 | `usernick` | string | ❌ | — | 按昵称过滤（模糊） |
 | `role` | string | ❌ | — | 按角色过滤 |
-| `is_active` | string | ❌ | — | 按激活状态过滤，仅接受 `true/false/1/0`，其他值 → 400 `Invalid_Params` |
+| `is_active` | string | ❌ | — | 按激活状态过滤，仅接受 `true/false/1/0`，其他值 → 400 `Validation_Error`（message：`is_active 必须为 true/false 或 1/0`） |
 
 **Response**（标准分页外壳）:
 
@@ -195,30 +195,18 @@
   ```json
   { "new_password": "ResetPass789", "notify_email": false }
   ```
-- **限制**: `new_password` 必填（缺失或显式传 `null` → 400 `Validation_Error`），满足密码强度规则；无需旧密码
+- **限制**: `new_password` 必须提供且满足密码强度规则；显式传 `null` / 空串 / 不满足强度 → 400 `Validation_Error`；完全省略该键时由服务层兜底返回 409 `Conflict`（message：`新密码必填`）；无需旧密码
 - **说明**: `notify_email=true` 时把新密码发送到该用户邮箱；响应 `data` 追加 `email_notification`（同 3.1.1 的 status 语义），发信失败不影响密码重置成功
 - **Response**: `data` 为更新后的用户对象
 
-### 3.4 停用用户
-- **URL**: `/admin/users/<user_id>/deactivate`
-- **Method**: `POST`
-- **权限**: 🔑 `admin`
-- **Body**: 无
-- **说明**: 软停用（`is_active=false`）。被停用用户的已有 Token 立即失效（每次鉴权都会查库校验激活状态）
-- **Response**: `data` 为更新后的用户对象
+> 停用/启用用户没有专用端点：经 3.2 的 `PUT /admin/users/<user_id>` 传
+> `is_active=false/true` 实现。被停用用户的已有 Token 立即失效（每次鉴权都会查库校验激活状态）。
 
-### 3.5 启用用户
-- **URL**: `/admin/users/<user_id>/activate`
-- **Method**: `POST`
-- **权限**: 🔑 `admin`
-- **Body**: 无
-- **Response**: `data` 为更新后的用户对象
-
-### 3.6 永久删除用户
+### 3.4 永久删除用户
 - **URL**: `/admin/users/<user_id>`
 - **Method**: `DELETE`
 - **权限**: 🔑 `admin`
-- **说明**: ⚠️ **硬删除**，不可恢复。仅需停用请改用 3.4 deactivate
+- **说明**: ⚠️ **硬删除**，不可恢复。仅需停用请改用 3.2 的 PUT `is_active=false`
 - **Response**:
   ```json
   { "code": "success", "message": "用户已永久删除", "data": null, "trace_id": "..." }
@@ -239,9 +227,11 @@ curl -X POST http://<host>:5000/api/admin/users \
   -H "Authorization: Bearer <token>" \
   -d '{"username":"lisi","password":"InitPass123","usernick":"李四","role":"oper"}'
 
-# 停用用户
-curl -X POST http://<host>:5000/api/admin/users/3/deactivate \
-  -H "Authorization: Bearer <token>"
+# 停用用户（PUT is_active 软停用）
+curl -X PUT http://<host>:5000/api/admin/users/3 \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
+  -d '{"is_active": false}'
 ```
 
 ---
@@ -250,9 +240,11 @@ curl -X POST http://<host>:5000/api/admin/users/3/deactivate \
 
 | 场景 | HTTP | `code` |
 |------|------|--------|
-| 写操作缺少 JSON body | 400 | `Invalid_Request` |
+| 写操作缺少 JSON body | 400 | `Validation_Error`（message：`请求体必须为 JSON`） |
 | 参数校验失败（用户名格式/密码强度/角色非法等） | 400 | `Validation_Error` |
-| `is_active` 取值非法 | 400 | `Invalid_Params` |
+| `is_active` 取值非法 | 400 | `Validation_Error` |
+| 修改自己密码时旧密码错误 | 409 | `Conflict` |
+| 重置密码请求完全省略 `new_password` 键 | 409 | `Conflict` |
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` |
 | 角色权限不足（如 oper 调 admin 专属接口） | 403 | `Insufficient_Permissions` |
 | 用户不存在 | 404 | `Resource_Not_Found` |
@@ -262,6 +254,6 @@ curl -X POST http://<host>:5000/api/admin/users/3/deactivate \
 
 ## 6. 备注（实现约定）
 
-1. 所有写接口带事务（`@with_transaction`），异常自动回滚。
+1. 写接口均受事务保护：多数路由带 `@with_transaction`；创建用户（3.1）与重置密码（3.3）由 service 显式控制事务边界（先提交用户行/新密码，再 best-effort 发凭据邮件，异常自动回滚）。
 2. 所有管理员操作均写审计日志（操作人 ID/用户名、目标用户、变更字段）。
-3. `guest` 角色仅能访问 `/me` 系列接口，用户列表接口对其返回 403。
+3. `guest` 角色可访问 `/me` 系列与 `GET /api/users/<user_id>`（仅需登录）；用户列表接口 `/api/admin/users` 对其返回 403 `Insufficient_Permission`。

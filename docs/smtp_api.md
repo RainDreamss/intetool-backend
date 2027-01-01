@@ -178,10 +178,12 @@
   ```
 - **错误**:
   - 配置不存在 → 404 `Resource_Not_Found`
+  - 空 body → 400 `Validation_Error`，message 为 `请求体不能为空`
   - 认证失败 → 400 `Validation_Error`，message 为 `SMTP 认证失败，请检查用户名与密码/授权码`
   - 收件人被拒 → 400 `Validation_Error`，message 为 `收件人地址被 SMTP 服务器拒绝，请检查用户邮箱是否正确`
   - 发件人被拒 → 400 `Validation_Error`，message 为 `发件地址被 SMTP 服务器拒绝，请检查发信账号配置`
   - 连接超时 → 400 `Validation_Error`，message 为 `SMTP 连接超时`
+  - 连接失败 / 服务器断开（拒绝连接、域名解析失败等）→ 400 `Validation_Error`，message 为 `无法连接 SMTP 服务器：<host>:<port>`
   - 服务器侧拒绝（内容/大小/频率等）→ 400 `Validation_Error`，message 为 `SMTP 服务器拒绝发送：<服务器响应>`
   - 其他发信失败 → 400 `Validation_Error`，message 为 `SMTP 发送失败，请检查服务器日志`
 

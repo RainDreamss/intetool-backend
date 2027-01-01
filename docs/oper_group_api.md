@@ -134,7 +134,7 @@
 ```
 
 - **可更新字段**: `op_group` / `owner` / `backup_oper` / `description`（`gid` 不可改）
-- 未提供任何可更新字段 → 400 `Invalid_Request`（`No updatable fields provided`）
+- 无 body 或空对象 `{}` → 400 `Validation_Error`（message：`请求体必须为 JSON`）；body 非空但未提供任何可更新字段 → 400 `Validation_Error`（message：`至少提供一个可更新字段`）
 - 改名与其他组冲突 → 409 `Conflict`
 - **Response**: `data` 为更新后的运维组对象；不存在 → 404
 
@@ -173,8 +173,8 @@ curl -X DELETE http://<host>:5000/api/oper-groups/1002 \
 
 | 场景 | HTTP | `code` |
 |------|------|--------|
-| 写操作缺少 JSON body | 400 | `Invalid_Request` |
-| PUT 未提供任何可更新字段 | 400 | `Invalid_Request` |
+| 写操作缺少 JSON body / 空对象 | 400 | `Validation_Error`（message：`请求体必须为 JSON`） |
+| PUT body 非空但未提供任何可更新字段 | 400 | `Validation_Error`（message：`至少提供一个可更新字段`） |
 | 参数校验失败（gid ≤ 0、名称超长等） | 400 | `Validation_Error` |
 | 分页参数非法（非数字 / <1 / per_page>100） | 400 | `Validation_Error` |
 | 未携带 / 无效 Token（写操作） | 401 | `Missing_Token` / `Invalid_Token` |

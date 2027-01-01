@@ -61,8 +61,6 @@
 | POST | `/api/admin/users` | 🔑（admin/oper） | 创建用户 |
 | PUT | `/api/admin/users/<user_id>` | 🔑（admin） | 管理员修改用户资料 |
 | PUT | `/api/admin/users/<user_id>/password` | 🔑（admin） | 管理员重置用户密码 |
-| POST | `/api/admin/users/<user_id>/deactivate` | 🔑（admin） | 停用用户 |
-| POST | `/api/admin/users/<user_id>/activate` | 🔑（admin） | 启用用户 |
 | DELETE | `/api/admin/users/<user_id>` | 🔑（admin） | 永久删除用户 |
 
 ### smtp（SMTP 发信配置，详见 smtp_api.md）🆕
@@ -128,6 +126,7 @@
 | GET | `/api/scans/<scan_id>/findings` | 🔑（全角色） | 结果明细分页（finding_type/type/region/keyword/disposition 筛选；默认隐藏已屏蔽） |
 | GET | `/api/scans/<scan_id>/export` | 🔑（全角色） | 导出结果 Excel（文件流，两个工作表：明细+统计） |
 | GET | `/api/scan-profiles` | 🔑（全角色） | profile 列表 |
+| GET | `/api/scan-profiles/resolve?account=X` | 🔑（全角色） | 账号当前生效 profile 及来源（account/provider_default/none） |
 | POST | `/api/scan-profiles` | 🔑（admin） | 创建 profile |
 | PUT | `/api/scan-profiles/<id>` | 🔑（admin） | 更新 profile |
 | DELETE | `/api/scan-profiles/<id>` | 🔑（admin） | 删除 profile |
@@ -228,7 +227,7 @@
 | `data` | object \| null | 业务数据，出错时为 `null` |
 | `trace_id` | string | 链路追踪 ID（可由请求头 `X-Trace-ID` 透传），排查问题时请提供 |
 
-> 早期文档（email_forwarder / op_system）中 `code: "200"` 的写法为历史版本，
+> 早期文档中 `code: "200"` 的写法为历史版本（email_forwarder_api.md 内已注记迁移），
 > 当前实现成功时统一返回 `code: "success"`，HTTP 状态码为 200。
 
 ### 4.2 分页响应

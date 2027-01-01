@@ -1,6 +1,6 @@
 # 🖥️ OP 系统主机资产查询 API 文档
 
-> **Base URL**: `http://your-domain.com/api/op-system`  
+> **Base URL**: `http://<host>:5000/api/op-system`  
 > **Content-Type**: `application/json`  
 > **认证方式**: 所有接口需携带请求头 `Authorization: Bearer <token>`
 
@@ -173,25 +173,23 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Method**: `POST`
 - **Body**:
   ```json
-  { "keywords": ["移动机房", "cdn"], "page": 1, "page_size": 20 }
+  { "keywords": ["移动机房", "cdn"], "page": 1, "per_page": 20 }
   ```
 - **限制**:
   - `keywords`: 非空列表，最多 **50** 个，每个关键词至少 **2** 个字符（自动去重）
   - `page`: ≥ 1，默认 1
-  - `page_size`: 1 ~ **100**，默认 20
+  - `per_page`: 1 ~ **100**，默认 20
 - **匹配规则**: 对 `Fdesc`（主机用途）做 LIKE 模糊匹配，多个关键词取**并集**去重
-- **Response**:
+- **Response**（标准分页外壳：`data.items` + `data.pagination`）:
   ```json
   {
     "code": "success",
     "message": "成功",
     "data": {
-      "data": [ {主机对象}, ... ],
-      "total": 150,
-      "page": 1,
-      "page_size": 20,
-      "total_pages": 8
-    }
+      "items": [ {主机对象}, ... ],
+      "pagination": { "page": 1, "per_page": 20, "total": 150, "total_pages": 8 }
+    },
+    "trace_id": "..."
   }
   ```
 
@@ -202,15 +200,15 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 - **Method**: `POST`
 - **Body**:
   ```json
-  { "node_id": 217, "page": 1, "page_size": 50 }
+  { "node_id": 217, "page": 1, "per_page": 50 }
   ```
 - **参数**:
   - `node_id` (int, required): 节点 ID，取值来自 `GET /nodes` 接口
   - `page`: ≥ 1，默认 1
-  - `page_size`: 1 ~ **50**，默认 20
+  - `per_page`: 1 ~ **50**，默认 20
 - **说明**: 返回该节点下所有主机（含服务器、交换机、虚拟机、配件等全部资产），
   按主机 ID 升序稳定分页
-- **Response**: 结构同 by-desc（`data.data` / `total` / `page` / `page_size` / `total_pages`）
+- **Response**: 结构同 by-desc（`data.items` + `data.pagination` 标准分页外壳）
 
 ---
 
@@ -363,14 +361,15 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 | 场景 | HTTP 状态码 | code | 示例 message |
 |---|---|---|---|
 | 缺少 JSON body | 400 | `Validation_Error` | `请求体必须为 JSON` |
-| 参数校验失败（空列表/超长/非法字符等） | 400 | `Validation_Error` | `Too many hostnames (max 100)` |
-| 未携带 token / token 无效或过期 | 401 | `Invalid_Token` | `登录凭证无效或已过期，请重新登录` |
+| 参数校验失败（空列表/超长/非法字符等） | 400 | `Validation_Error` | `hostnames: Too many hostnames (max 100)` |
+| 未携带 token | 401 | `Missing_Token` | `该操作需要登录授权，请先登录` |
+| token 无效或过期 | 401 | `Invalid_Token` | `登录凭证无效或已过期，请重新登录` |
 | 旧库查询失败 | 503 | `Service_Unavailable` | `数据库服务暂时不可用，请稍后重试`（DatabaseError 统一渲染，原始错误只进服务端日志） |
 
 错误响应示例：
 
 ```json
-{ "code": "Validation_Error", "message": "hostname '主机1' contains invalid characters. Only ASCII letters, digits, underscores, dots and hyphens are allowed.", "data": null }
+{ "code": "Validation_Error", "message": "hostnames: hostname '主机1' contains invalid characters. Only ASCII letters, digits, underscores, dots and hyphens are allowed.", "data": { "errors": [{ "field": "hostnames", "message": "hostname '主机1' contains invalid characters. Only ASCII letters, digits, underscores, dots and hyphens are allowed.", "type": "value_error" }] }, "trace_id": "..." }
 ```
 
 ---

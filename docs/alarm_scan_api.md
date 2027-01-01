@@ -379,8 +379,8 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 
 | HTTP 状态 | `code` | 触发场景 |
 |-----------|--------|----------|
-| 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids；屏蔽的 `expires_at` 非未来时间、空更新、资源不存在/已释放、修改已解除的屏蔽 |
-| 401 / 403 | `Missing_Token` / `Insufficient_Permissions` | 未登录 / 角色不足 |
+| 400 | `Validation_Error` | 缺可用资产/规则同步；profile 与账号不匹配；selected 模式缺 resource_ids；定时计划引用的 `profile_id` 不存在；屏蔽的 `expires_at` 非未来时间、空更新、资源不存在/已释放、修改已解除的屏蔽 |
+| 401 / 403 | `Missing_Token` / `Invalid_Token` / `Insufficient_Permissions` | 未登录 / Token 无效 / 角色不足 |
 | 404 | `Resource_Not_Found` | 账号 / profile / 扫描 / 映射 / 定时计划 / 屏蔽记录不存在 |
 | 409 | `Conflict` | 同账号已有扫描在跑；profile/映射重名；同账号重复创建定时计划；取消已结束任务 |
 
@@ -426,6 +426,7 @@ ALL/TAG/GROUP 覆盖判定的依据（如阿里 `acs_ecs_dashboard` ↔ `ACS::EC
 `PUT` 可更新 `enabled` / `interval_minutes` / `profile_id` / `scope`，至少提供
 一个有效字段；`profile_id` 与 `scope` 显式传 `null` 表示恢复「自动解析 / 默认范围」
 （可单独提交）；`enabled` / `interval_minutes` 的显式 `null` 视为未提供。
+创建或更新时 `profile_id` 非空须指向存在的 profile，否则 400 `Validation_Error`。
 
 ### 响应字段
 

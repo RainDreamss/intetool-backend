@@ -290,12 +290,12 @@ curl -X POST http://<host>:5000/api/cloud-tools/ip/location/batch-with-details \
 
 | 场景 | HTTP | `code` |
 |------|------|--------|
-| 写操作缺少 JSON body | 400 | `Invalid_Request` |
+| 写操作缺少 JSON body | 400 | `Validation_Error`（message：`请求体必须为 JSON`） |
 | 参数校验失败（列表超长/重复/为空、ip_version 非法等） | 400 | `Validation_Error` |
 | 接口 4 传入非阿里云账号 | 400 | `Validation_Error` |
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` |
 | 角色权限不足（如 user 调 RAM 批量查询） | 403 | `Insufficient_Permissions` |
-| 账号不存在（接口 4） | 404 | `Resource_Not_Found` |
+| 账号不存在（接口 2 未指定 `account` 且系统无火山云账号 / 接口 4） | 404 | `Resource_Not_Found` |
 
 ---
 

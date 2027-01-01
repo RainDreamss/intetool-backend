@@ -45,7 +45,7 @@
 | 401 | `Missing_Token` / `Invalid_Token` | 未携带 Authorization 头 / Token 无效或过期（2026-11-28 起强制鉴权） |
 | 400 | `Validation_Error` | 账号不存在；阿里云/火山云缺少 `region_id`；`direction`/`statistics_approach`/`datetime` 取值非法；请求体缺必填字段；不支持的云厂商 |
 | 404 | `Resource_Not_Found` | 带宽包不存在（ID 或地域错误）；带宽包内无 EIP；查询时段无监控数据 |
-| 500 | `Internal_Server_Error` | 服务内部异常 |
+| 500 | `Internal_Error` | 未预期的服务内部异常（全局异常处理器，`data` 含 `error_id`） |
 
 出错响应示例：
 

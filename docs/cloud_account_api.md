@@ -22,7 +22,7 @@
   "en_name": "main",
   "cloud_provider": "aliyun",
   "allowed_roles": ["admin", "oper"],
-  "created_at": "2026-09-01T10:00:00"
+  "created_at": "2026-09-01T10:00:00+00:00"
 }
 ```
 
@@ -133,7 +133,7 @@
 
 - **可更新字段**: `cn_name` / `ak` / `sk` / `cloud_provider` / `allowed_roles`
 - **不可更新**: `en_name`（请求中不接受该字段；其他接口的 `account` 参数依赖它保持稳定）
-- 传空 body（无任何可更新字段）时直接返回当前对象，不做修改
+- 请求体为空对象 `{}` 或无 body → 400 `Validation_Error`（message：`请求体必须为 JSON`）；body 非空但所有字段均为 `null`（无有效可更新字段）时直接返回当前对象，不做修改
 - **Response**: `data` 为更新后的云账号对象；不存在 → 404；唯一性冲突 → 409 `Conflict`
 
 ---
@@ -171,7 +171,7 @@ curl -X POST http://<host>:5000/api/cloud-accounts \
 
 | 场景 | HTTP | `code` |
 |------|------|--------|
-| 写操作缺少 JSON body | 400 | `Invalid_Request` |
+| 写操作缺少 JSON body | 400 | `Validation_Error`（message：`请求体必须为 JSON`） |
 | 参数校验失败（en_name 格式/AK 长度/厂商非法等） | 400 | `Validation_Error` |
 | 分页参数非法 | 400 | `Validation_Error` |
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` |
@@ -187,4 +187,4 @@ curl -X POST http://<host>:5000/api/cloud-accounts \
 2. 应用启动时会取**第一个阿里云账号**拉取地域列表缓存至
    `Aliyun_Regions`（供 `GET /api/cloud-tools/aliyun/regions` 使用），无账号或拉取失败时用内置静态兜底数据；
    运行期新建账号后无需重启，地域接口会自动升级为实时数据（见 `app/utils/aliyun_regions.py`）。
-3. AK/SK 以明文存于业务库，请控制库表访问权限；响应层已做脱敏（永不回显）。
+3. AK/SK 以 Fernet 密文存于业务库（`DATA_ENCRYPTION_KEY` 加密，见文档顶部安全约定），请控制库表访问权限与密钥生命周期；响应层永不回显。

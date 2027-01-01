@@ -44,7 +44,7 @@
 
 | HTTP 状态 | `code` | 触发场景 |
 |-----------|--------|----------|
-| 400 | `Validation_Error` | 未知 provider（四云已齐，仍是 400）；请求体缺必填；阿里云资源中心未开通/初始化中；火山引擎资源中心未开通 |
+| 400 | `Validation_Error` | 未知 provider（四云已齐，仍是 400）；请求体缺必填或字段校验失败 |
 | 401 | `Missing_Token` / `Invalid_Token` | 未携带 / 无效 Token |
 | 403 | `Insufficient_Permissions` | 角色不足（发起/取消同步需 admin/oper） |
 | 404 | `Resource_Not_Found` | 账号 / 同步任务不存在 |
@@ -52,8 +52,10 @@
 
 ### 阿里云前置条件
 
-- **资源中心（ResourceCenter）需一次性开通**（免费）。未开通时发起同步会返回 400
-  并附引导文案；开通需主账号操作，或为子用户额外授权 `EnableResourceCenter` +
+- **资源中心（ResourceCenter）需一次性开通**（免费）。前置探测在后台同步任务内执行：
+  未开通或初始化中时任务以 `status=failed` 结束，`error` 为引导文案（前缀
+  `ValidationError: `，如未开通 / `阿里云资源中心正在初始化（InitialStatus=...）`），
+  发起接口本身仍返回 202；开通需主账号操作，或为子用户额外授权 `EnableResourceCenter` +
   `ram:CreateServiceLinkedRole`。
 - 子用户建议授权：`AliyunResourceCenterReadOnlyAccess`。注意 SearchResources
   **只返回调用者有权限的资源**：要真全量清单，还需各产品只读权限（如
@@ -61,9 +63,10 @@
 
 ### 火山引擎前置条件
 
-- **资源中心（ResourceCenter）需一次性开通**（免费）。未开通时发起同步返回 400，
-  文案为「火山引擎资源中心未开通，无法拉取资源清单。开通为一次性免费操作，需在
-  火山控制台开通（只读密钥无法代开通），开通后重试同步。」平台**不代开通**：
+- **资源中心（ResourceCenter）需一次性开通**（免费）。前置探测在后台同步任务内执行：
+  未开通时任务以 `status=failed` 结束，`error` 为「火山引擎资源中心未开通，无法拉取
+  资源清单。开通为一次性免费操作，需在火山控制台开通（只读密钥无法代开通），开通后
+  重试同步。」（前缀 `ValidationError: `），发起接口本身仍返回 202。平台**不代开通**：
   开通是账号级写操作，只读密钥无法执行，平台只做状态检查与引导。
 - 开通初期 `init_status=Pending` **不阻塞同步**（实测该阶段清单查询已可用，与阿里
   需等待 `InitialStatus=Finished` 不同）。

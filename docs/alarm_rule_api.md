@@ -193,7 +193,7 @@
   "rule_count": 12,
   "assoc_count": 48,
   "scope_counts": { "INSTANCE": 45, "ALL": 2, "PARSE_ERROR": 1 },
-  "warning": "1 association row(s) failed to parse (scope=PARSE_ERROR); ...",
+  "warning": "1 条关联记录解析失败（scope=PARSE_ERROR），已排除在覆盖判定之外，请人工检查来源规则",
   "error": null
 }
 ```
