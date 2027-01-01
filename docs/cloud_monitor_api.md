@@ -249,7 +249,7 @@ curl -X POST http://<host>:5000/api/cloud-monitor/bandwidth-rank \
 ## 4. 已知问题 / 前端注意事项
 
 1. **带宽包 ID 已全面统一为 `id`**：`/api/cloud-monitor/bandwidth-rank` 的**请求参数**与**响应** `bandwidth_package_attrs` 均使用 `id`（此前请求参数为 `cbwp_id`，响应中华为云为 `id`、阿里云/火山云为 `cbwp_id`，现已全部统一）。前端若曾按旧结构对接：请求体改用 `id`、响应改读 `attrs.id`。
-2. **`keyword` / `match_type` 为预留字段**，当前不做过滤，传了也不生效。
+2. **`keyword` / `match_type` 为预留字段**，当前不做过滤，传了也不生效。属设计而非缺陷：后端无缓存，加条件即重查云 API，成本高，过滤由前端对已返回结果本地完成（SharedBandwidth.vue 的 applyFilter，表格/图表/导出同源跟随）。后端保留字段声明以兼容可能传入的调用方，静默忽略。
 3. **`eip_name`**：火山云若未给 EIP 设自定义名，会默认等于 `eip_id`，属正常现象。
 4. **列表接口与排行接口的 `region_id` 要求一致**：阿里云、火山云必须传；华为云可不传。
 5. 「带宽包列表」返回的 `id` 直接作为「排行查询」的 `id` 请求参数使用，两者地域需一致。
