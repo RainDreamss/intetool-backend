@@ -349,7 +349,7 @@ class OPSystemService:
                 return PingResultItem(
                     ip=ip,
                     reachable=False,
-                    error="Too_Many_Ping_Tasks: server ping concurrency limit (30) reached, retry later"
+                    error=f"Too_Many_Ping_Tasks: server ping concurrency limit ({_settings.ping_max_concurrency}) reached, retry later"
                 )
             try:
                 return PingResultItem(**ping_ip(ip, count=request.count))

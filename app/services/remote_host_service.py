@@ -450,7 +450,8 @@ class RemoteHostService:
                 target_hostnames = set()
                 if hostname:
                     hostname = hostname.strip()
-                    if base_domain:
+                    # 已含 base_domain 的 FQDN 不重复拼接（与 parse_hosts_input 同语义）
+                    if base_domain and hostname != base_domain and not hostname.endswith(f".{base_domain}"):
                         target_hostnames.add(f"{hostname}.{base_domain}")
                     else:
                         target_hostnames.add(hostname)

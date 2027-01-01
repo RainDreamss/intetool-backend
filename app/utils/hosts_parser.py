@@ -80,8 +80,9 @@ def parse_hosts_input(raw_data: str, base_domain: Optional[str] = None) -> List[
             if not hostname:
                 continue
 
-            # 如果提供了 base_domain，且 hostname 不以 base_domain 结尾，则拼接
-            if base_domain:
+            # 如果提供了 base_domain，且 hostname 尚未以该域名结尾，则拼接
+            # （已含域名的 FQDN 不重复拼接，与 remote_host_api.md 契约一致）
+            if base_domain and hostname != base_domain and not hostname.endswith(f".{base_domain}"):
                 hostname = f"{hostname}.{base_domain}"
 
             records.append({"ip": ip, "hostname": hostname})

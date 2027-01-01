@@ -70,6 +70,19 @@ def test_aliyun_rank_requires_region_id(client, admin_headers, app):
     assert "region_id 必填" in body["message"]
 
 
+def test_parse_hosts_input_no_double_base_domain():
+    """已含 base_domain 的 FQDN 不重复拼接（修复前 web.example.com 会被拼成
+    web.example.com.example.com，违背 remote_host_api.md 契约）。"""
+    from app.utils.hosts_parser import parse_hosts_input
+
+    raw = "10.0.0.1 web.example.com api\n10.0.0.2 example.com"
+    assert parse_hosts_input(raw, base_domain="example.com") == [
+        {"ip": "10.0.0.1", "hostname": "web.example.com"},
+        {"ip": "10.0.0.1", "hostname": "api.example.com"},
+        {"ip": "10.0.0.2", "hostname": "example.com"},
+    ]
+
+
 def test_oper_group_put_two_400_cases(client, admin_headers):
     resp = client.post("/api/oper-groups", json={
         "gid": 9901, "op_group": "pytest-group-ts", "owner": "tester",
