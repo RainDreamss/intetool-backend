@@ -1,6 +1,7 @@
 # app/dao/cloud_account_dao.py
 from app.models.cloud_account import CloudAccount
 from app import db
+from app.utils.time_util import to_iso_utc
 from typing import Optional, List, Dict, Tuple
 import json
 
@@ -84,5 +85,6 @@ class CloudAccountDAO:
             "en_name": account.en_name,
             "cloud_provider": account.cloud_provider,
             "allowed_roles": account.get_allowed_roles(),
+            "created_at": to_iso_utc(account.created_at),
             # 不包含 ak/sk
         }

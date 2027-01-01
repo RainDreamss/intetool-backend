@@ -223,10 +223,9 @@ class CloudMonitorService:
         region_id: Optional[str]
     ):
         """查询阿里云共享带宽包EIP带宽排行"""
-        # 校验地域
-        # valid_regions = [r.get('RegionId') for r in current_app.config.get('Aliyun_Regions', [])]
-        # if not region_id or region_id not in valid_regions:
-        #     raise ValidationError("Invalid Aliyun region")
+        # 校验地域（与列表接口/火山排行一致：存在性校验）
+        if not region_id:
+            raise ValidationError("查询带宽排行时阿里云 region_id 必填")
 
         eip_client = AliyunEIP(ak, sk)
         bwp_client = AliyunBWP(ak, sk)

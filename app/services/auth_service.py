@@ -7,6 +7,11 @@ import jwt
 from functools import wraps
 from app.config.permissions import PERMISSION_MAP
 from app.exceptions import AuthenticationError, AuthorizationError
+import logging
+from app import db
+from app.dao.user_dao import UserDAO
+
+logger = logging.getLogger("app.auth")
 
 
 def require_auth(f):
@@ -166,6 +171,15 @@ class AuthService:
                 message='账号或密码错误'
             )
         
+        # 登录成功更新 last_login_at（auth_api.md 契约）。登录路由无 @with_transaction，
+        # 此处显式 commit；时间戳写入失败不阻断登录（best-effort）。
+        try:
+            UserDAO.touch_last_login(user_obj.id)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            logger.warning("Failed to update last_login_at for user %s", user_obj.id)
+
         expire_hours = current_app.config["JWT_EXPIRE_HOURS"]
         exp = datetime.now(timezone.utc) + timedelta(hours=expire_hours)
         token = jwt.encode({

@@ -1,5 +1,7 @@
 # app/dao/user_dao.py
-from app.utils.time_util import to_iso_utc
+from datetime import datetime, timezone
+
+from app.utils.time_util import to_iso_utc, to_naive_utc
 from app.models.user import User
 from app import db
 from typing import List, Dict, Optional, Tuple
@@ -131,6 +133,15 @@ class UserDAO:
     def _get_user_model_by_id(user_id: int):
         """内部方法：根据 ID 返回 User ORM 对象，用于需要调用模型方法的场景"""
         return User.query.get(user_id)
+
+    @staticmethod
+    def touch_last_login(user_id: int) -> None:
+        """登录成功后更新最后登录时间（naive UTC）。只 add/flush，commit 由调用方控制。"""
+        user = User.query.get(user_id)
+        if user:
+            user.last_login_at = to_naive_utc(datetime.now(timezone.utc))
+            db.session.add(user)
+            db.session.flush()
 
     @staticmethod
     def _serialize_user(user) -> Dict:

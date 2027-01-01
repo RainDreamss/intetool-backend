@@ -116,6 +116,6 @@ class CloudAccountResponse(BaseModel):
     en_name: str
     cloud_provider: Optional[str] = None
     allowed_roles: List[str]
-    created_at: Optional[str] = None  # 实际由 DAO 填充 ISO 字符串
+    created_at: Optional[str] = None  # +00:00 ISO；2027-01-01 补列前的存量行为 null
 
     model_config = ConfigDict(from_attributes=True)

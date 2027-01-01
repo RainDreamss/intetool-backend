@@ -1,8 +1,15 @@
 # app/models/cloud_account.py
+from datetime import datetime, timezone
+
 from sqlalchemy import Column, Integer, String, Text
 from app import db
+from app.models.base import DateTime6
 from app.utils.crypto import encrypt, decrypt
 import json
+
+
+def _utcnow_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 class CloudAccount(db.Model):
     __tablename__ = 'cloud_access_key'
@@ -18,6 +25,8 @@ class CloudAccount(db.Model):
     # cloud_account_id = Column(String)
     cloud_provider = Column(String(32))
     allowed_roles = Column(Text, nullable=False, default='["admin"]')
+    # 2027-01-01 补列：此前的存量行无创建时间，活库 ALTER 后为 NULL（诚实缺省）
+    created_at = Column(DateTime6, default=_utcnow_naive, comment="创建时间（naive UTC）")
 
     @property
     def ak(self):
