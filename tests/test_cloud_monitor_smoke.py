@@ -217,13 +217,15 @@ def test_bandwidth_rank_validation(client, user_headers, seed_account, fake_moni
         e["field"] for e in bad_stats.get_json()["data"]["errors"]
     }
 
-    bad_match = client.post(
+    # keyword/match_type 已下掉（2027-01-01，过滤由前端本地完成）：
+    # 遗留字段按未知字段忽略，不再 400，请求正常走通（mock 客户端）
+    legacy = client.post(
         "/api/cloud-monitor/bandwidth-rank",
         headers=user_headers,
-        json=_bandwidth_payload(account, match_type="regex"),
+        json=_bandwidth_payload(account, match_type="regex", keyword="web"),
     )
-    assert bad_match.status_code == 400
-    assert "match_type" in {e["field"] for e in bad_match.get_json()["data"]["errors"]}
+    assert legacy.status_code == 200
+    assert legacy.get_json()["code"] == "success"
 
     for display_size in (0, 1001):
         bad_size = client.post(

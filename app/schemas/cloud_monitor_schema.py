@@ -18,8 +18,6 @@ class BandwidthQueryRequest(BaseModel):
         description="查询时间，格式：YYYY-MM-DDTHH:MM（如 2024-06-15T14:30）。为空则使用当前时间"
     )
     display_size: int = Field(100, ge=1, le=1000, description="返回结果数量限制")
-    keyword: str = Field("", description="实例名称关键字过滤")
-    match_type: str = Field("contain", description="匹配类型：prefix（前缀匹配）或 contain（包含匹配）")
     region_id: Optional[str] = Field(None, description="地域ID（阿里云、火山云需要；华为云全球带宽包不需要）")
     statistics_approach: str = Field("max", description="统计方式：last（最新值）、max（最大值）、min（最小值）、avg（平均值）、max_95（95分位值）、sum（总和）")
 
@@ -48,12 +46,6 @@ class BandwidthQueryRequest(BaseModel):
                 raise ValueError("查询时间不能早于 30 天前（建议不超过 30 天，具体限制取决于云厂商）")
 
             return v
-        return v
-
-    @field_validator('match_type')
-    def validate_match_type(cls, v):
-        if v not in ['prefix', 'contain']:
-            raise ValueError("匹配类型必须为 'prefix' 或 'contain'")
         return v
 
     @field_validator('statistics_approach')

@@ -143,8 +143,6 @@ curl -X POST http://<host>:5000/api/cloud-monitor/packages \
 | `datetime` | string | ❌ | 当前时间 | 查询时间点，格式 `YYYY-MM-DDTHH:MM`（如 `2026-09-21T14:30`）。不可晚于当前时间，且不超过 30 天前 |
 | `display_size` | int | ❌ | 100 | 返回条数上限，范围 1–1000 |
 | `statistics_approach` | string | ❌ | `max` | 时间窗内二次统计方式：`last`/`max`/`min`/`avg`/`max_95`/`sum` |
-| `keyword` | string | ❌ | `""` | **预留字段，当前暂未生效** |
-| `match_type` | string | ❌ | `contain` | **预留字段，当前暂未生效** |
 
 > **查询时间窗**：以 `datetime` 为终点的 **5 分钟** 窗口（`[datetime-5min, datetime]`）。
 > `previous_day_bandwidth` 为**前一天同一 5 分钟窗口**的值，用于同比。
@@ -249,7 +247,7 @@ curl -X POST http://<host>:5000/api/cloud-monitor/bandwidth-rank \
 ## 4. 已知问题 / 前端注意事项
 
 1. **带宽包 ID 已全面统一为 `id`**：`/api/cloud-monitor/bandwidth-rank` 的**请求参数**与**响应** `bandwidth_package_attrs` 均使用 `id`（此前请求参数为 `cbwp_id`，响应中华为云为 `id`、阿里云/火山云为 `cbwp_id`，现已全部统一）。前端若曾按旧结构对接：请求体改用 `id`、响应改读 `attrs.id`。
-2. **`keyword` / `match_type` 为预留字段**，当前不做过滤，传了也不生效。属设计而非缺陷：后端无缓存，加条件即重查云 API，成本高，过滤由前端对已返回结果本地完成（SharedBandwidth.vue 的 applyFilter，表格/图表/导出同源跟随）。后端保留字段声明以兼容可能传入的调用方，静默忽略。
+2. **关键字过滤由前端本地完成，后端不做服务端过滤**：后端无缓存，加条件即重查云 API，成本高，前端 SharedBandwidth.vue 的 applyFilter 对已返回结果按 EIP 名/实例名本地匹配（表格/图表/导出同源跟随）。原预留字段 `keyword` / `match_type` 已于 2027-01-01 从请求 schema 移除（从未被消费、无调用方）；请求体携带这两个遗留字段会按未知字段静默忽略，不再校验报错。
 3. **`eip_name`**：火山云若未给 EIP 设自定义名，会默认等于 `eip_id`，属正常现象。
 4. **列表接口与排行接口的 `region_id` 要求一致**：阿里云、火山云必须传；华为云可不传。
 5. 「带宽包列表」返回的 `id` 直接作为「排行查询」的 `id` 请求参数使用，两者地域需一致。
