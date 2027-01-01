@@ -24,7 +24,7 @@ mailbox（被监控邮箱）
 成功（[docs/README.md 4.1](./README.md#四通用约定)）：
 
 ```json
-{ "code": "success", "message": "Success", "data": { }, "trace_id": "5941dff21377" }
+{ "code": "success", "message": "成功", "data": { }, "trace_id": "5941dff21377" }
 ```
 
 - 成功业务码是字符串 `"success"`（早期文档中的 `"200"` 为历史版本，已废弃）
@@ -202,7 +202,7 @@ mailbox（被监控邮箱）
 
 - **可更新字段**: `email_address` / `description` / `imap_server` / `imap_username` / `imap_password` / `is_active`
 - **局部更新语义**（Pydantic `exclude_unset`）：未传的字段不动；显式传 `null` 会把可空字段清空，通则见 0.7
-- 请求体为空 JSON `{}` → 400 `Validation_Error`（`JSON body required`）；只传未知字段 → 200 返回原对象不变
+- 请求体为空 JSON `{}` → 400 `Validation_Error`（`请求体必须为 JSON`）；只传未知字段 → 200 返回原对象不变
 - ⚠️ 已知缺陷：`email_address` 改成与别的邮箱重复时，冲突在事务提交时触发，实测返回 **500 `Internal_Error`**（而非 409），修复挂技术债
 - **Response**: `data` 为更新后的邮箱对象；不存在 → 404
 
@@ -280,7 +280,7 @@ mailbox（被监控邮箱）
 
 | 参数 | 类型 | 必填 | 说明 |
 |------|------|:----:|------|
-| `mailbox_id` | int | ✅ | **缺失 → 400 `Validation_Error`（`mailbox_id is required`）；非整数 → 400（`mailbox_id must be integer`）** |
+| `mailbox_id` | int | ✅ | **缺失 → 400 `Validation_Error`（`缺少必填参数 mailbox_id`）；非整数 → 400（`mailbox_id 必须为整数`）** |
 | `rule_name`（本版新增） | string | ❌ | 按规则名做子串模糊匹配（大小写不敏感）；用户输入中的 `%` / `_` 按字面量匹配；≤ 200 字符，超长 → 400 `Validation_Error`。示例：`rule_name=fake-alert-rule` |
 | `is_active` | bool | ❌ | 0.3 |
 | `page` / `per_page` | int | ❌ | 0.3 |
@@ -317,7 +317,7 @@ mailbox（被监控邮箱）
 | `mailbox_id` | ✅ | 所属邮箱 |
 | `rule_name` | ✅ | 见 0.6 |
 | `exec_order` | ✅ | 不传 → 400（`Field required`）；与同邮箱已有规则重复 → 409 `Conflict` |
-| `bot_id` | ✅ | 机器人须已存在，否则 400 `Validation_Error`（`Notification bot with id <n> does not exist`） |
+| `bot_id` | ✅ | 机器人须已存在，否则 400 `Validation_Error`（`通知机器人不存在（ID：<n>）`） |
 | 匹配条件 10 字段 | ❌ | 见 0.6 |
 | `at_mobiles` | ❌ | 非空字符串数组，≤ 20 |
 | `enable_translator` | ❌ | 默认 `false` |
@@ -411,7 +411,7 @@ mailbox（被监控邮箱）
 - **Response**:
 
 ```json
-{ "code": "success", "data": { "deleted_count": 3 }, "message": "Success", "trace_id": "..." }
+{ "code": "success", "data": { "deleted_count": 3 }, "message": "成功", "trace_id": "..." }
 ```
 
 > ⚠️ 路由 `/api/shield-rules/active`（查询生效中规则）与 `PUT /api/shield-rules/{id}/toggle` **不存在**（早期文档虚构）。判断规则是否生效：`is_active == true` 且 `end_time` 未过期。
@@ -441,7 +441,7 @@ mailbox（被监控邮箱）
 |------|------|--------|
 | 未携带 / 无效 Token | 401 | `Missing_Token` / `Invalid_Token` |
 | 角色不足（标注 oper/admin 的写接口） | 403 | `Insufficient_Permissions` |
-| 请求体缺失或为空 `{}` | 400 | `Validation_Error`（`JSON body required`） |
+| 请求体缺失或为空 `{}` | 400 | `Validation_Error`（`请求体必须为 JSON`） |
 | 字段校验失败（含分页参数） | 400 | `Validation_Error` + `data.errors` |
 | forward-rules / shield-rules 列表缺 `mailbox_id` 或非法 | 400 | `Validation_Error` |
 | 转发规则引用不存在的 `bot_id` | 400 | `Validation_Error` |

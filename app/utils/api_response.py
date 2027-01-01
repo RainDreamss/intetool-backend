@@ -1,7 +1,7 @@
 # app/utils/api_response.py
 from flask import jsonify,g
 
-def api_response(status=200, code:str="success", message="Success", data=None):
+def api_response(status=200, code:str="success", message="成功", data=None):
     return jsonify({
         "code": code,
         "message": message,
@@ -9,7 +9,7 @@ def api_response(status=200, code:str="success", message="Success", data=None):
         "trace_id": getattr(g, "trace_id", "-")
     }), status
     
-def api_response_pagination(status=200, code:str="success", message="Success", items=None, page=1, per_page=20, total=0):
+def api_response_pagination(status=200, code:str="success", message="成功", items=None, page=1, per_page=20, total=0):
     return jsonify({
         "code": code,
         "message": message,
@@ -28,7 +28,7 @@ def api_response_pagination(status=200, code:str="success", message="Success", i
         "trace_id": getattr(g, "trace_id", "-")
     }), status
 # 为了拓展api_response，让它支持传入一个字典
-def api_response_custom(status=200, code="success", message="Success", data=None, **extra_fields):
+def api_response_custom(status=200, code="success", message="成功", data=None, **extra_fields):
     response = {
         "code": code,
         "message": message,

@@ -39,7 +39,7 @@ def get_volcengine_regions():
 def batch_query_ram_users():
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
 
     schema = BatchQueryRAMUsersRequest(**data)
     current = request.current_user
@@ -59,7 +59,7 @@ def query_ip_instances():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
 
     schema = QueryIPInstanceInfoRequest(**data)
     current = request.current_user
@@ -85,7 +85,7 @@ def batch_query_ip_location():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
 
     schema = BatchQueryIPLocationRequest(**data)
     current = request.current_user
@@ -108,7 +108,7 @@ def batch_query_ip_loc_with_details():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
 
     schema = BatchQueryIPLocationWithDetailsRequest(**data)
     current = request.current_user

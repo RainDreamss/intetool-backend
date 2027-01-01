@@ -65,7 +65,7 @@ def create_remote_host():
     """创建远程主机记录"""
     data = request.get_json()
     if not data:
-        raise ValidationError('JSON body required')
+        raise ValidationError('请求体必须为 JSON')
 
     operator_id = getattr(request, 'current_user_id', None)
     # 校验失败由全局 handler 统一渲染，此处无需 try-except
@@ -83,7 +83,7 @@ def update_remote_host(host_id: int):
     """更新远程主机信息"""
     data = request.get_json()
     if not data:
-        raise ValidationError('JSON body required')
+        raise ValidationError('请求体必须为 JSON')
 
     operator_id = getattr(request, 'current_user_id', None)
     # 校验失败由全局 handler 统一渲染，此处无需 try-except
@@ -111,7 +111,7 @@ def delete_remote_host(host_id: int):
 def read_remote_hosts():
     data = request.get_json()
     if not data or 'host_id' not in data:
-        raise ValidationError('host_id is required')
+        raise ValidationError('缺少必填参数 host_id')
 
     host_id = data['host_id']
     page = _safe_int(data.get('page'), default=1)
@@ -133,7 +133,7 @@ def read_remote_hosts():
 def bulk_add_remote_hosts():
     data = request.get_json()
     if not data or 'host_id' not in data or 'raw_data' not in data:
-        raise ValidationError('host_id and raw_data are required')
+        raise ValidationError('缺少必填参数 host_id、raw_data')
 
     host_id = data['host_id']
     raw_data = data['raw_data']
@@ -149,7 +149,7 @@ def bulk_add_remote_hosts():
     )
     return api_response(
         code='success',
-        message='Bulk add completed',
+        message='批量添加完成',
         data={'results': results}
     )
 
@@ -159,7 +159,7 @@ def bulk_add_remote_hosts():
 def bulk_delete_remote_hosts():
     data = request.get_json()
     if not data or 'host_id' not in data or 'raw_data' not in data:
-        raise ValidationError('host_id and raw_data are required')
+        raise ValidationError('缺少必填参数 host_id、raw_data')
 
     host_id = data['host_id']
     raw_data = data['raw_data']
@@ -175,7 +175,7 @@ def bulk_delete_remote_hosts():
     )
     return api_response(
         code='success',
-        message='Bulk delete completed',
+        message='批量删除完成',
         data={'results': results}
     )
 
@@ -185,13 +185,13 @@ def bulk_delete_remote_hosts():
 def search_remote_hosts():
     data = request.get_json()
     if not data or 'host_id' not in data:
-        raise ValidationError('host_id is required')
+        raise ValidationError('缺少必填参数 host_id')
 
     host_id = data['host_id']
     ip = data.get('ip')
     hostname = data.get('hostname')
     if not ip and not hostname:
-        raise ValidationError('At least one of ip or hostname is required')
+        raise ValidationError('请至少提供 ip 或 hostname 之一')
 
     base_domain = data.get('base_domain')
     fuzzy = bool(data.get('fuzzy', False))
@@ -219,7 +219,7 @@ def batch_search_remote_hosts():
     """批量搜索远程主机上的 /etc/hosts 条目"""
     data = request.get_json()
     if not data or 'host_id' not in data:
-        raise ValidationError('host_id is required')
+        raise ValidationError('缺少必填参数 host_id')
 
     host_id = data['host_id']
 
@@ -233,7 +233,7 @@ def batch_search_remote_hosts():
 
     # 参数校验：至少提供 ip_list 或 hostname_list
     if not ip_list and not hostname_list:
-        raise ValidationError(message="At least one of 'ip_list' or 'hostname_list' must be provided")
+        raise ValidationError(message="请至少提供 'ip_list' 或 'hostname_list' 之一")
 
     operator_id = getattr(request, 'current_user_id', None)
 

@@ -130,7 +130,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "id": 12,
     "account_en_name": "aliyun-demo",
@@ -243,7 +243,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "account_en_name": "aliyun-demo",
     "provider": "aliyun",

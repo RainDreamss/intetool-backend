@@ -57,7 +57,7 @@ GET 无副作用：配置行不存在时返回默认值但**不落库**。
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "email_poll_enabled": true,
     "email_poll_interval_seconds": 60,

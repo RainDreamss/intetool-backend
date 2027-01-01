@@ -19,7 +19,7 @@
 ```json
 {
   "code": "success",
-  "message": "Check health success",
+  "message": "健康检查完成",
   "data": null,
   "trace_id": "..."
 }

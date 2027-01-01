@@ -58,7 +58,7 @@ def get_oper_group(gid):
 def create_oper_group():
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
 
     # Pydantic 验证失败 → 抛 pydantic.ValidationError → 全局返回 400
     schema = OperGroupCreateRequest(**data)
@@ -77,14 +77,14 @@ def create_oper_group():
 def update_oper_group(gid):
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
 
     # Pydantic 验证
     schema = OperGroupUpdateRequest(**data)
 
     update_data = schema.model_dump(exclude_unset=True)
     if not update_data:
-        raise ValidationError('No updatable fields provided')
+        raise ValidationError('至少提供一个可更新字段')
 
     updated = OperGroupService.update_oper_group(
         operator_id=request.current_user['id'],

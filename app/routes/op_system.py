@@ -19,7 +19,7 @@ def search_hosts_by_names():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsByNamesRequest(**data)
@@ -41,7 +41,7 @@ def search_hosts_by_public_ips():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsByPublicIPsRequest(**data)
@@ -62,7 +62,7 @@ def search_hosts_by_series():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsBySeriesRequest(**data)
@@ -86,7 +86,7 @@ def search_hosts_by_ipv6():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsByIPv6Request(**data)
@@ -121,7 +121,7 @@ def search_hosts_by_desc():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsByDescRequest(**data)
@@ -172,7 +172,7 @@ def search_hosts_by_node():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发验证逻辑
     req = SearchHostsByNodeRequest(**data)
@@ -210,7 +210,7 @@ def ping_hosts():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发 IPv4 格式校验（拒绝 IPv6、最多50个、去重）
     req = PingHostsRequest(**data)
@@ -250,7 +250,7 @@ def check_hosts_dns():
     """
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 实例化请求模型，自动触发校验（≤100个、字符限制、base_domain/dns_server 格式）
     req = DnsCheckRequest(**data)

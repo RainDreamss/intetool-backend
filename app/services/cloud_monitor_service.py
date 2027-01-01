@@ -49,7 +49,7 @@ class CloudMonitorService:
 
         cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
         if not cred_model:
-            raise ValidationError(f"Account '{account}' not found")
+            raise ValidationError(f"云账号 '{account}' 不存在")
 
         provider = cred_model.cloud_provider
         ak, sk = cred_model.ak, cred_model.sk
@@ -87,7 +87,7 @@ class CloudMonitorService:
                 region_id=region_id
             )
         else:
-            raise ValidationError(f"Unsupported cloud provider: {provider}")
+            raise ValidationError(f"不支持的云服务商：{provider}")
 
     @classmethod
     def list_bandwidth_packages(
@@ -111,7 +111,7 @@ class CloudMonitorService:
         """
         cred_model: CloudAccount = CloudAccountDAO.get_by_en_name(account)
         if not cred_model:
-            raise ValidationError(f"Account '{account}' not found")
+            raise ValidationError(f"云账号 '{account}' 不存在")
 
         provider = cred_model.cloud_provider
         ak, sk = cred_model.ak, cred_model.sk
@@ -123,13 +123,13 @@ class CloudMonitorService:
         elif provider == 'volcengine':
             return cls._list_volc_bandwidth_packages(ak=ak, sk=sk, region_id=region_id)
         else:
-            raise ValidationError(f"Unsupported cloud provider: {provider}")
+            raise ValidationError(f"不支持的云服务商：{provider}")
 
     @classmethod
     def _list_aliyun_bandwidth_packages(cls, ak: str, sk: str, region_id: Optional[str]):
         """获取阿里云指定地域下的全部共享带宽包（CBWP），并映射为统一结构"""
         if not region_id:
-            raise ValidationError("Aliyun region_id is required to list bandwidth packages")
+            raise ValidationError("查询共享带宽包列表时阿里云 region_id 必填")
 
         bwp_client = AliyunBWP(ak, sk)
         # instance_ids 传空 -> 拉取该地域下全部 CBWP
@@ -183,7 +183,7 @@ class CloudMonitorService:
     def _list_volc_bandwidth_packages(cls, ak: str, sk: str, region_id: Optional[str]):
         """获取火山云指定地域下的全部共享带宽包（BandwidthPackage），并映射为统一结构"""
         if not region_id:
-            raise ValidationError("Volcengine region_id is required to list bandwidth packages")
+            raise ValidationError("查询共享带宽包列表时火山引擎 region_id 必填")
 
         bwp_client = VolcBandwidthPackage(ak, sk)
         # instance_ids 传空 -> 拉取该地域下全部带宽包
@@ -241,7 +241,7 @@ class CloudMonitorService:
         )
         
         if bwp_client.instance_info.empty:
-            raise ResourceNotFoundError("Shared bandwidth package", bwp_id)
+            raise ResourceNotFoundError("共享带宽包", bwp_id)
 
         cbwp_info = bwp_client.instance_info.iloc[0]
         bandwidth_spec = int(cbwp_info.get('Bandwidth', 0))
@@ -249,7 +249,7 @@ class CloudMonitorService:
 
         eips_df = bwp_client.extract_eip_from_ins_info()
         if eips_df.empty:
-            raise ResourceNotFoundError("EIPs in the shared bandwidth package")
+            raise ResourceNotFoundError("共享带宽包中的 EIP")
 
         eip_ids = eips_df['AllocationId'].tolist()
 
@@ -262,7 +262,7 @@ class CloudMonitorService:
         )
 
         if eip_client.instance_info.empty:
-            raise ResourceNotFoundError("EIP information of the shared bandwidth package")
+            raise ResourceNotFoundError("共享带宽包的 EIP 信息")
 
         time_range = get_time_range(
             start_offset_minutes=current_app.config["CLOUD_MONITOR_START_OFFSET_MINUTES"],
@@ -320,7 +320,7 @@ class CloudMonitorService:
         )
         
         if bwp_client.instance_info.empty:
-            raise ResourceNotFoundError("Shared bandwidth package", bwp_id)
+            raise ResourceNotFoundError("共享带宽包", bwp_id)
         
         gbwp_info = bwp_client.instance_info.iloc[0]
         bandwidth_spec = int(gbwp_info.get('size', 0))
@@ -334,7 +334,7 @@ class CloudMonitorService:
         )
 
         if eip_client.instance_info.empty:
-            raise ResourceNotFoundError("IPs in the Huawei Cloud shared bandwidth")
+            raise ResourceNotFoundError("华为云共享带宽中的 IP")
             
         df_rank = eip_client.get_eip_bandwidth_rank(
             time_range=time_range,
@@ -380,7 +380,7 @@ class CloudMonitorService:
     ):
         """查询火山云共享带宽包EIP带宽排行"""
         if not region_id:
-            raise ValidationError("Volcengine region_id is required to query bandwidth rank")
+            raise ValidationError("查询带宽排行时火山引擎 region_id 必填")
 
         bwp_client = VolcBandwidthPackage(ak, sk)
 
@@ -394,7 +394,7 @@ class CloudMonitorService:
         )
 
         if bwp_client.instance_info.empty:
-            raise ResourceNotFoundError("Shared bandwidth package", bwp_id)
+            raise ResourceNotFoundError("共享带宽包", bwp_id)
 
         cbwp_info = bwp_client.instance_info.iloc[0]
         bandwidth_spec = int(cbwp_info.get('bandwidth', 0) or 0)
@@ -417,7 +417,7 @@ class CloudMonitorService:
 
         # 带宽包内无EIP、或查询时段无指标数据时，底层返回空表（无列），需提前拦截避免 KeyError
         if df_rank.empty:
-            raise ResourceNotFoundError("EIPs or bandwidth metric data in the shared bandwidth package")
+            raise ResourceNotFoundError("共享带宽包中的 EIP 或带宽监控数据")
 
         df_rank['proportion'] = (df_rank['query_bandwidth'] / bandwidth_spec * 100).round(2)
         queried_bandwidth_sum = df_rank['query_bandwidth'].sum().round(2)

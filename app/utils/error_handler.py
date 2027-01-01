@@ -18,6 +18,20 @@ from pydantic import ValidationError as PydanticValidationError
 
 logger = logging.getLogger(__name__)
 
+# Werkzeug HTTPException 的默认 description 为英文；响应外壳 message 面向用户，统一给中文说明
+_HTTP_DESCRIPTION_ZH = {
+    400: '请求无效',
+    401: '未授权',
+    403: '禁止访问',
+    404: '请求的资源不存在',
+    405: '请求方法不允许',
+    409: '请求冲突',
+    413: '请求体过大',
+    415: '不支持的媒体类型',
+    500: '服务器内部错误',
+    503: '服务暂时不可用',
+}
+
 def register_global_error_handler(app):
     # ===== 1. Werkzeug HTTP 异常（如 404, 405, 400 等）=====
     @app.errorhandler(HTTPException)
@@ -31,7 +45,7 @@ def register_global_error_handler(app):
         return api_response(
             status=e.code or 500,
             code=f'HTTP_{e.code}',
-            message=e.description or 'An error occurred'
+            message=_HTTP_DESCRIPTION_ZH.get(e.code) or e.description or '发生错误'
         )
 
     # ===== 2. 自定义业务异常 =====
@@ -96,7 +110,7 @@ def register_global_error_handler(app):
         return api_response(
             status=503,
             code="Service_Unavailable",
-            message="Database service is temporarily unavailable. Please retry later."
+            message="数据库服务暂时不可用，请稍后重试"
         )
 
     @app.errorhandler(InfrastructureError)
@@ -113,7 +127,7 @@ def register_global_error_handler(app):
         return api_response(
             status=503,
             code="Service_Unavailable",
-            message=str(e) or "Service temporarily unavailable"
+            message=str(e) or "服务暂时不可用"
         )
 
     # 捕获所有未预期的异常（真正的 500）
@@ -144,7 +158,7 @@ def register_global_error_handler(app):
         response = api_response_custom(
             status=500,
             code="Internal_Error",
-            message="Internal server error",
+            message="服务器内部错误",
             data={"error_id": error_id}
         )
         return response

@@ -23,7 +23,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": { },
   "trace_id": "5941dff21377"
 }
@@ -52,7 +52,7 @@
 ```json
 {
   "code": "Resource_Not_Found",
-  "message": "Shared bandwidth package with ID bwp-xxx not found",
+  "message": "共享带宽包（ID：bwp-xxx）不存在",
   "data": null,
   "trace_id": "c68c77082209"
 }

@@ -117,7 +117,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "items": [ {主机凭证对象}, ... ],
     "pagination": { "page": 1, "per_page": 20, "total": 8, "total_pages": 1 }
@@ -204,7 +204,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
   ```json
   {
     "code": "success",
-    "message": "Bulk add completed",
+    "message": "批量添加完成",
     "data": {
       "results": [
         { "ip": "192.168.1.10", "hostname": "web01.example.com", "status": "success", "reason": "" },
@@ -229,7 +229,7 @@ hosts 操作接口（5–9）的响应 `data` 统一为：
 - **权限**: 🔑 `oper` / `admin`
 - **Body**: 同 bulk-add（`host_id` + `raw_data` + 可选 `base_domain`）
 - **执行模型**: 逐条以 `IP + 主机名` 整行精确匹配后 `sed -i` 删除；部分成功模型同上
-- **Response**: `message` 为 `Bulk delete completed`，`data.results` 结构同上：
+- **Response**: `message` 为 `批量删除完成`，`data.results` 结构同上：
   - `skipped`: `记录不存在`
   - `failed`: IP 格式无效 / 删除失败
 - **特殊错误**: 本接口 SSH 认证失败或连接失败 → **400 `SSH_Error`**（message 含具体原因）

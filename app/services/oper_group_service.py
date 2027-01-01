@@ -32,7 +32,7 @@ class OperGroupService:
     def get_by_gid(gid: int) -> OperGroupResponse:
         data = OperGroupDAO.get_by_gid(gid)
         if not data:
-            raise ResourceNotFoundError(resource_type="Oper Group", resource_id=gid)
+            raise ResourceNotFoundError(resource_type="运维组", resource_id=gid)
         return OperGroupResponse(**data)
 
     @staticmethod
@@ -44,7 +44,7 @@ class OperGroupService:
         op_group = data.get('op_group')
 
         if OperGroupDAO.get_by_gid(gid):
-            error_msg = f"GID {gid} already exists"
+            error_msg = f"GID {gid} 已存在"
             log_user_action(
                 action='create_oper_group',
                 operator_id=operator_id,
@@ -55,7 +55,7 @@ class OperGroupService:
             raise ConflictError(error_msg)
 
         if OperGroupDAO.get_by_op_group(op_group):
-            error_msg = f"OP Group '{op_group}' already exists"
+            error_msg = f"OP Group '{op_group}' 已存在"
             log_user_action(
                 action='create_oper_group',
                 operator_id=operator_id,
@@ -89,7 +89,7 @@ class OperGroupService:
                 error=error_msg,
                 details={'attempted_gid': gid, 'attempted_op_group': op_group}
             )
-            raise ConflictError("Oper group already exists") from e
+            raise ConflictError("运维组已存在") from e
         except Exception as e:
             log_user_action(
                 action='create_oper_group',
@@ -115,13 +115,13 @@ class OperGroupService:
                 error='Oper group not found',
                 details={'gid': gid}
             )
-            raise ResourceNotFoundError(resource_type="Oper Group", resource_id=gid)
+            raise ResourceNotFoundError(resource_type="运维组", resource_id=gid)
 
         if 'op_group' in update_data:
             new_op_group = update_data['op_group']
             existing_with_same_name = OperGroupDAO.get_by_op_group(new_op_group)
             if existing_with_same_name and existing_with_same_name['gid'] != gid:
-                error_msg = f"OP Group '{new_op_group}' is already used by another group"
+                error_msg = f"OP Group '{new_op_group}' 已被其他运维组使用"
                 log_user_action(
                     action='update_oper_group',
                     operator_id=operator_id,
@@ -142,7 +142,7 @@ class OperGroupService:
                     error='Update affected zero rows',
                     details={'gid': gid}
                 )
-                raise ResourceNotFoundError(resource_type="Oper Group", resource_id=gid)
+                raise ResourceNotFoundError(resource_type="运维组", resource_id=gid)
 
             response = OperGroupResponse(**updated)
             log_user_action(
@@ -166,7 +166,7 @@ class OperGroupService:
                 error=error_msg,
                 details={'gid': gid}
             )
-            raise ConflictError("Oper group name already exists") from e
+            raise ConflictError("运维组名称已存在") from e
 
         except Exception as e:
             log_user_action(
@@ -192,7 +192,7 @@ class OperGroupService:
                 error='Oper group not found',
                 details={'gid': gid}
             )
-            raise ResourceNotFoundError(resource_type="Oper Group", resource_id=gid)
+            raise ResourceNotFoundError(resource_type="运维组", resource_id=gid)
 
         try:
             deleted = OperGroupDAO.delete_by_gid(gid)
@@ -204,7 +204,7 @@ class OperGroupService:
                     error='Delete affected zero rows',
                     details={'gid': gid}
                 )
-                raise ResourceNotFoundError(resource_type="Oper Group", resource_id=gid)
+                raise ResourceNotFoundError(resource_type="运维组", resource_id=gid)
 
             log_user_action(
                 action='delete_oper_group',
@@ -255,7 +255,7 @@ class OperGroupService:
                 error="Bulk insert violated uniqueness constraint",
                 details={'attempted_count': len(records)}
             )
-            raise ConflictError("One or more records conflict with existing data") from e
+            raise ConflictError("一条或多条记录与现有数据冲突") from e
         except Exception as e:
             log_user_action(
                 action='bulk_insert_oper_groups',

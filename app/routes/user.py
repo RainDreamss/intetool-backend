@@ -41,7 +41,7 @@ def list_users():
         elif is_active.lower() in ('false', '0'):
             is_active = False
         else:
-            raise ValidationError('is_active must be true/false or 1/0')
+            raise ValidationError('is_active 必须为 true/false 或 1/0')
     #################################################################################################################################
 
     users, total = UserService.list_users(
@@ -78,7 +78,7 @@ def get_user_by_id(user_id):
 def update_self():
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
     schema = UserUpdateProfileRequest(**data)  # 验证失败 → 全局返回 400
     updated = UserService.update_own_profile(
         user_id=request.current_user['id'],
@@ -93,7 +93,7 @@ def update_self():
 def change_own_password():
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
     schema = UserResetPasswordRequest(**data)
     updated = UserService.change_own_password(
         user_id=request.current_user['id'],
@@ -109,7 +109,7 @@ def admin_create_user():
     # 事务边界由 UserService 显式控制：先 commit 用户行，再 best-effort 发凭据邮件
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
     schema = AdminCreateUserRequest(**data)
     current_user = request.current_user
     created, note = UserService.create_user(
@@ -129,7 +129,7 @@ def admin_create_user():
 def admin_update_user(user_id):
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
     schema = AdminUpdateProfileRequest(**data)
     current_user = request.current_user
     updated = UserService.admin_update_user_profile(
@@ -147,7 +147,7 @@ def admin_reset_password(user_id):
     # 事务边界由 UserService 显式控制：先 commit 新密码，再 best-effort 发凭据邮件
     data = request.get_json()
     if not data:
-        raise ValidationError('Request body is required')
+        raise ValidationError('请求体必须为 JSON')
     schema = AdminResetPasswordRequest(**data)
     current_user = request.current_user
     updated, note = UserService.admin_reset_password(
@@ -172,4 +172,4 @@ def admin_permanent_delete(user_id):
         operator_id=current_user['id'],
         user_id=user_id
     )
-    return api_response(message='User permanently deleted')
+    return api_response(message='用户已永久删除')

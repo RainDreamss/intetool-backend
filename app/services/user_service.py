@@ -79,7 +79,7 @@ class UserService:
                 status='failed',
                 error='Username or email already exists'
             )
-            raise ConflictError("Username or email already exists")
+            raise ConflictError("用户名或邮箱已存在")
         except SQLAlchemyError as e:
             db.session.rollback()
             log_user_action(
@@ -107,14 +107,14 @@ class UserService:
     def get_user_by_id(user_id: int) -> Optional[UserResponse]:
         user_dict = UserDAO.get_user_by_id(user_id)
         if not user_dict:
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
         return UserResponse(**user_dict)
 
     @staticmethod
     def get_user_by_username(username: str) -> Optional[UserResponse]:
         user_dict = UserDAO.get_user_by_username(username)
         if not user_dict:
-            raise ResourceNotFoundError("User", username)
+            raise ResourceNotFoundError("用户", username)
         return UserResponse(**user_dict)
 
     @staticmethod
@@ -144,7 +144,7 @@ class UserService:
                 status='failed',
                 error='User not found or already deleted'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         log_user_action(
             action='admin_delete_user',
@@ -167,7 +167,7 @@ class UserService:
                 status='failed',
                 error='User not found'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         if not user_obj.verify_password(request.old_password):
             log_user_action(
@@ -176,7 +176,7 @@ class UserService:
                 status='failed',
                 error='Old password incorrect'
             )
-            raise ConflictError("Old password is incorrect")
+            raise ConflictError("原密码错误")
 
         if not (8 <= len(request.new_password) <= 128):
             log_user_action(
@@ -185,7 +185,7 @@ class UserService:
                 status='failed',
                 error='New password length invalid'
             )
-            raise ConflictError("New password length must be between 8 and 128 characters")
+            raise ConflictError("新密码长度必须为 8 到 128 个字符")
 
         try:
             UserDAO.update_password(user_id, request.new_password)
@@ -196,7 +196,7 @@ class UserService:
                 status='failed',
                 error='Database integrity error during password update'
             )
-            raise ConflictError("Operation failed due to data conflict")
+            raise ConflictError("操作失败，数据冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='change_own_password',
@@ -233,7 +233,7 @@ class UserService:
                 status='failed',
                 error='New password is empty'
             )
-            raise ConflictError("New password is required")
+            raise ConflictError("新密码必填")
 
         user_obj = UserDAO._get_user_model_by_id(user_id)
         if not user_obj:
@@ -245,7 +245,7 @@ class UserService:
                 status='failed',
                 error='Target user not found'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         try:
             UserDAO.update_password(user_id, new_password)
@@ -260,7 +260,7 @@ class UserService:
                 status='failed',
                 error='Password reset caused integrity conflict'
             )
-            raise ConflictError("Operation failed due to data conflict")
+            raise ConflictError("操作失败，数据冲突")
         except SQLAlchemyError as e:
             db.session.rollback()
             log_user_action(
@@ -301,7 +301,7 @@ class UserService:
                 status='failed',
                 error='User not found'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         update_data = request.model_dump(exclude_unset=True)
         if not update_data:
@@ -321,7 +321,7 @@ class UserService:
                 status='failed',
                 error='Update caused uniqueness conflict (e.g., duplicate email)'
             )
-            raise ConflictError("Profile update conflicts with existing data")
+            raise ConflictError("资料更新与现有数据冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_own_profile',
@@ -338,7 +338,7 @@ class UserService:
                 status='failed',
                 error='Update failed (user may have been deleted)'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         log_user_action(
             action='update_own_profile',
@@ -363,7 +363,7 @@ class UserService:
                 status='failed',
                 error='Target user not found'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         update_data = request.model_dump(exclude_unset=True)
         clean_data = {k: v for k, v in update_data.items() if v is not None}
@@ -389,7 +389,7 @@ class UserService:
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
-            raise ConflictError("User profile update conflicts with existing data")
+            raise ConflictError("用户资料更新与现有数据冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='admin_update_user',
@@ -410,7 +410,7 @@ class UserService:
                 status='failed',
                 error='Update failed'
             )
-            raise ResourceNotFoundError("User", user_id)
+            raise ResourceNotFoundError("用户", user_id)
 
         log_user_action(
             action='admin_update_user',

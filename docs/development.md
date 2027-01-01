@@ -58,3 +58,28 @@
   ```
 
 - 红线：测试**严禁**连接生产 MySQL / OP 老库 / 真实云 API；一律走 `conftest.py` 的隔离 fixture（env 注入：临时 SQLite + 临时目录 + 测试密钥，优先级高于 `.env`，本机配置不渗入）。
+
+---
+
+## 五、message 语言规范
+
+响应外壳 `message` 字段与用户可见提示面向最终用户，固定采用**中文单语**；机器/开发者层保持英文，两层不混用。
+
+- **用户可见（中文）**：
+  - `BusinessLogicError` 族（`ValidationError` / `ConflictError` / `ForbiddenError` / `ResourceNotFoundError` / `AuthenticationError` / `AuthorizationError` / `SSHAuthError` 及基类）raise 点的 `message`；
+  - `app/exceptions.py` 各异常的默认 `message` 与模板；`InfrastructureError` 族中会经全局处理器回显给客户端的 `message`（如 `SSHConnectionError`）同样用中文；
+  - 成功路径 `api_response*` 的 `message`（默认值「成功」）；
+  - 写入任务实体 `warning` 列、前端展示的提示文本。
+  - 新代码直接写中文，不再新增英文 message。句中字段名、枚举 token、API 路径、账号名等插值保持原样。
+- **机器/开发者层（英文，不翻译）**：
+  - `error_code` 业务码字符串；
+  - `logger.*` 日志文本；
+  - Pydantic 校验错误（`data.errors` 渲染路径，含 schemas 层 `ValueError` 文案）；
+  - 审计 `log_user_action` 的 `details` / `error`；
+  - 任务实体 `error` 列（后台任务失败摘要，排障用），以及只在服务端日志出现的 `DatabaseError.cause`。
+- **`ResourceNotFoundError` 类模板**：`resource_type` 由调用点传中文实体名（默认「资源」），模板统一为
+  - 有 `resource_id`：`{resource_type}（ID：{resource_id}）不存在`
+  - 无 `resource_id`：`{resource_type}不存在`
+  
+  新增实体时调用点直接传中文实体名，不再新增英文模板或零散拼装。
+- **反账号枚举**：登录失败的所有路径（用户不存在 / 密码错误 / 账号停用）必须返回同一文案「账号或密码错误」，不得因翻译或拆分路径而可区分。

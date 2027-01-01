@@ -11,4 +11,4 @@ bp = Blueprint('health', __name__)
 
 @bp.route('/health', methods=['GET'])
 def health():
-    return api_response(message="Check health success")
+    return api_response(message="健康检查完成")

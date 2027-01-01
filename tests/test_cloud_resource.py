@@ -283,11 +283,17 @@ def test_duplicate_submission_conflict(client, admin_headers, aliyun_account, pa
         return make_inventory(['i-fake0001'])
 
     patched_cid['fetch'] = slow_fetch
+    sync_id = None
     try:
-        post_sync_with_retry(client, admin_headers, ACCT)
+        body = post_sync_with_retry(client, admin_headers, ACCT)
+        sync_id = body['data']['id']
         post_sync(client, admin_headers, ACCT, expect=409)   # DB 层或进程层去重（此调用就是要 409，勿加重试）
     finally:
         gate.set()
+        # 等后台任务到终态再离场：否则遗留 running 行会让后续测试撞 409 窗口
+        # （全量负载下线程收尾可能超过重试期限，抖动根源）
+        if sync_id is not None:
+            wait_sync(client, admin_headers, sync_id)
 
 
 # ---------------------------------------------------------------------------
@@ -502,7 +508,7 @@ def test_huaweicloud_sync_success(client, admin_headers, huawei_account, patched
 def test_sync_unsupported_provider_rejected(client, admin_headers, fakecloud_account):
     body = post_sync(client, admin_headers, ACCT_FAKECLOUD, expect=400)
     assert body['code'] == 'Validation_Error'
-    assert 'not yet available' in body['message']
+    assert '暂不支持资产清单同步' in body['message']
 
 
 def test_sync_unknown_account_404(client, admin_headers):

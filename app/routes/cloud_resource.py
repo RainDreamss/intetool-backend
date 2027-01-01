@@ -42,7 +42,7 @@ def start_sync():
     """发起资产刷新（后台任务，立即返回任务行，前端轮询 GET /syncs/<id>）。"""
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ResourceSyncStartRequest(**data)
     current = request.current_user
     sync = CloudResourceService.start_sync(

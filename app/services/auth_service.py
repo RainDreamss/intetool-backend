@@ -16,7 +16,7 @@ def require_auth(f):
         if not token:
             raise AuthenticationError(
                 error_code='Missing_Token',
-                message='This operation needs authorization. Please log in first.'
+                message='该操作需要登录授权，请先登录'
             )
 
         if token.startswith('Bearer '):
@@ -26,14 +26,14 @@ def require_auth(f):
         if not user_id:
             raise AuthenticationError(
                 error_code='Invalid_Token',
-                message='This token is invalid or expired. Please log in again.'
+                message='登录凭证无效或已过期，请重新登录'
             )
 
         user_response = UserService.get_active_user_by_id(user_id)
         if not user_response:
             raise AuthorizationError(
                 error_code='Account_Disabled',
-                message='Your account is disabled or deleted.'
+                message='账号已停用或已删除'
             )
 
         # 注入字典数据
@@ -94,34 +94,34 @@ def require_permission():
             if not hasattr(request, 'current_user') or not request.current_user:
                 raise AuthenticationError(
                     error_code='Unauthorized',
-                    message='Authentication required'
+                    message='需要登录认证'
                 )
 
             current_role = request.current_user.get('role')
             if not current_role:
                 raise AuthorizationError(
                     error_code='Invalid_User',
-                    message='User role not found'
+                    message='未找到用户角色'
                 )
 
             endpoint = request.endpoint
             if not endpoint:
                 raise AuthorizationError(
                     error_code='Forbidden',
-                    message='Unable to determine endpoint'
+                    message='无法确定请求端点'
                 )
 
             allowed_roles = PERMISSION_MAP.get(endpoint)
             if allowed_roles is None:
                 raise AuthorizationError(
                     error_code='Permission_Not_Configured',
-                    message=f'Permission not configured for endpoint: {endpoint}'
+                    message=f'端点未配置权限：{endpoint}'
                 )
 
             if current_role not in allowed_roles:
                 raise AuthorizationError(
                     error_code='Insufficient_Permission',
-                    message=f'Role "{current_role}" is not authorized to access this resource.'
+                    message=f'角色「{current_role}」无权访问该资源'
                 )
 
             return f(*args, **kwargs)
@@ -143,7 +143,7 @@ def require_role(allowed_roles):
             if user_dict['role'] not in allowed_roles:
                 raise AuthorizationError(
                     error_code='Insufficient_Permissions',
-                    message=f'Required roles: {allowed_roles}'
+                    message=f'所需角色：{allowed_roles}'
                 )
             return f(*args, **kwargs)
         return decorated
@@ -163,7 +163,7 @@ class AuthService:
         if not user_obj:
             raise AuthenticationError(
                 error_code='Login_Failed',
-                message='Invalid credentials'
+                message='账号或密码错误'
             )
         
         expire_hours = current_app.config["JWT_EXPIRE_HOURS"]

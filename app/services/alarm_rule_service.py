@@ -52,19 +52,19 @@ class AlarmRuleService:
                    sleep_seconds: Optional[float] = None) -> AlarmRuleSyncResponse:
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         provider = account.cloud_provider
         if provider not in cid_data_service.ALARM_SYNC_SUPPORTED_PROVIDERS:
             raise ValidationError(
-                f"alarm rule sync is not yet available for provider '{provider}' "
-                f"(supported: {', '.join(cid_data_service.ALARM_SYNC_SUPPORTED_PROVIDERS)})"
+                f"provider '{provider}' 暂不支持告警规则同步"
+                f"（支持：{', '.join(cid_data_service.ALARM_SYNC_SUPPORTED_PROVIDERS)}）"
             )
         if provider == 'huaweicloud' and not cls._huaweicloud_regions(account_en_name):
             # 华为规则按地域管理，地域清单来自资产侧（同老脚本语义）；这是
             # 业务前置条件（依赖 DB 状态，不是入参格式校验），故放 service。
             raise ValidationError(_HUAWEI_REGION_REQUIRED_MESSAGE)
         if AlarmRuleSyncDAO.has_unfinished(account_en_name):
-            raise ConflictError("An alarm rule sync task is already pending/running for this account")
+            raise ConflictError("该账号已有等待中或运行中的规则同步任务")
 
         sync = AlarmRuleSyncDAO.create(account_en_name, provider, created_by=operator_id)
         # 提前 commit：后台线程的独立 session 必须能看到这一行
@@ -90,7 +90,7 @@ class AlarmRuleService:
             sync.error = 'superseded by a concurrent submission'
             sync.finished_at = _utcnow()
             db.session.commit()
-            raise ConflictError("An alarm rule sync task is already running for this account")
+            raise ConflictError("该账号已有运行中的规则同步任务")
         return AlarmRuleSyncResponse(**AlarmRuleSyncDAO.serialize(sync))
 
     # ------------------------------------------------------------------
@@ -152,22 +152,20 @@ class AlarmRuleService:
             warnings = []
             if rule_count == 0:
                 warnings.append(
-                    "fetched 0 alarm rules — the cloud API cannot distinguish an account "
-                    "with no rules from a silent permission failure; verify CloudMonitor "
-                    "read-only authorization if this is unexpected")
+                    "拉取到 0 条告警规则 —— 云 API 无法区分账号确实没有规则与权限不足导致的静默失败；"
+                    "如非预期，请检查 CloudMonitor 只读授权")
             parse_errors = scope_counts.get(cid_data_service.SCOPE_PARSE_ERROR, 0)
             if parse_errors:
                 warnings.append(
-                    f"{parse_errors} association row(s) failed to parse "
-                    f"(scope={cid_data_service.SCOPE_PARSE_ERROR}); they are excluded "
-                    f"from coverage judgement, inspect the source rules manually")
+                    f"{parse_errors} 条关联记录解析失败"
+                    f"（scope={cid_data_service.SCOPE_PARSE_ERROR}），已排除在覆盖判定之外，"
+                    f"请人工检查来源规则")
             global_dimension = scope_counts.get(cid_data_service.SCOPE_GLOBAL_DIMENSION, 0)
             if global_dimension:
                 warnings.append(
-                    f"{global_dimension} association row(s) are global-dimension rules "
-                    f"(scope={cid_data_service.SCOPE_GLOBAL_DIMENSION}); they are excluded "
-                    f"from coverage judgement — configure profile types_covered_by_global_rules "
-                    f"for the resource types they cover")
+                    f"{global_dimension} 条关联记录为全局维度规则"
+                    f"（scope={cid_data_service.SCOPE_GLOBAL_DIMENSION}），已排除在覆盖判定之外 —— "
+                    f"请在过滤配置中为其覆盖的资源类型配置 types_covered_by_global_rules")
             cls._finish(sync, 'success', warning='; '.join(warnings) or None)
             logger.info(
                 "alarm rule sync #%s finished: rules=%s assocs=%s scopes=%s",
@@ -245,7 +243,7 @@ class AlarmRuleService:
     def get_sync(cls, sync_id: int) -> AlarmRuleSyncResponse:
         sync = AlarmRuleSyncDAO.get_by_id(sync_id)
         if not sync:
-            raise ResourceNotFoundError("AlarmRuleSync", sync_id)
+            raise ResourceNotFoundError("规则同步任务", sync_id)
         return AlarmRuleSyncResponse(**AlarmRuleSyncDAO.serialize(sync))
 
     @classmethod
@@ -253,9 +251,9 @@ class AlarmRuleService:
         """协作式取消：置 cancel_requested，任务线程在检查点收尾。"""
         sync = AlarmRuleSyncDAO.get_by_id(sync_id)
         if not sync:
-            raise ResourceNotFoundError("AlarmRuleSync", sync_id)
+            raise ResourceNotFoundError("规则同步任务", sync_id)
         if sync.status not in ('pending', 'running'):
-            raise ConflictError(f"task already finished with status '{sync.status}'")
+            raise ConflictError(f"任务已结束（状态：'{sync.status}'）")
         sync.cancel_requested = True
         db.session.commit()
         log_user_action(action='cancel_alarm_rule_sync', operator_id=operator_id,
@@ -276,5 +274,5 @@ class AlarmRuleService:
     def _require_account(cls, account_en_name: str):
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         return account

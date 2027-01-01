@@ -129,7 +129,7 @@ HTTP 层始终 200，失败账号在结果条目中以 `error` 字段标出。
 - **URL**: `/ip/instances`
 - **Method**: `POST`
 - **权限**: 🔑 所有已登录角色
-- **支持厂商**: ⚠️ **仅阿里云**（其他厂商 → 400 `Validation_Error: Only support Aliyun account`）
+- **支持厂商**: ⚠️ **仅阿里云**（其他厂商 → 400 `Validation_Error: 仅支持阿里云账号`）
 
 **Body**:
 

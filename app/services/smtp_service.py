@@ -72,7 +72,7 @@ class SmtpService:
                        req: SmtpSettingUpdateRequest) -> SmtpSettingResponse:
         existing = SmtpSettingDAO.get_setting_by_id(setting_id)
         if existing is None:
-            raise ResourceNotFoundError("SmtpSetting", setting_id)
+            raise ResourceNotFoundError("SMTP 发信配置", setting_id)
 
         update_data = req.model_dump(exclude_unset=True)
         # from_name 显式提供 null（schema 已把空串归一为 None）= 清空显示名
@@ -87,7 +87,7 @@ class SmtpService:
 
         updated_dict = SmtpSettingDAO.update_setting(setting_id, clean_data)
         if updated_dict is None:
-            raise ResourceNotFoundError("SmtpSetting", setting_id)
+            raise ResourceNotFoundError("SMTP 发信配置", setting_id)
 
         log_user_action(
             action='smtp_setting_update',
@@ -102,7 +102,7 @@ class SmtpService:
     def delete_setting(cls, operator_id: int, setting_id: int) -> SmtpSettingResponse:
         deleted_dict = SmtpSettingDAO.delete_setting(setting_id)
         if deleted_dict is None:
-            raise ResourceNotFoundError("SmtpSetting", setting_id)
+            raise ResourceNotFoundError("SMTP 发信配置", setting_id)
 
         log_user_action(
             action='smtp_setting_delete',
@@ -124,7 +124,7 @@ class SmtpService:
     def get_setting(cls, setting_id: int) -> SmtpSettingResponse:
         setting_dict = SmtpSettingDAO.get_setting_by_id(setting_id)
         if setting_dict is None:
-            raise ResourceNotFoundError("SmtpSetting", setting_id)
+            raise ResourceNotFoundError("SMTP 发信配置", setting_id)
         return SmtpSettingResponse(**setting_dict)
 
     # ------------------------------------------------------------------
@@ -135,7 +135,7 @@ class SmtpService:
                   req: SmtpSettingTestRequest) -> Dict:
         setting = SmtpSettingDAO._get_model_by_id(setting_id)
         if setting is None:
-            raise ResourceNotFoundError("SmtpSetting", setting_id)
+            raise ResourceNotFoundError("SMTP 发信配置", setting_id)
 
         config = _config_from_model(setting)
         subject = req.subject or _DEFAULT_TEST_SUBJECT

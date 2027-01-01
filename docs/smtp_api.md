@@ -87,7 +87,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "items": [ {发信配置对象}, ... ],
     "pagination": { "page": 1, "per_page": 20, "total": 2, "total_pages": 1 }
@@ -173,7 +173,7 @@
 - **行为**: 同步连接 SMTP 服务器并发送一封纯文本邮件；审计 action 为 `smtp_setting_test`
 - **Response**:
   ```json
-  { "code": "success", "message": "Success",
+  { "code": "success", "message": "成功",
     "data": { "status": "sent", "to": "user@example.com" }, "trace_id": "..." }
   ```
 - **错误**:

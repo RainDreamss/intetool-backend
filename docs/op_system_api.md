@@ -13,7 +13,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": { ... }
 }
 ```
@@ -122,7 +122,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   - 仅允许 ASCII 字符：字母、数字、`_`、`.`、`-`（含中文等字符返回 400）
 - **Response**: `data` 为主机对象数组，**按输入顺序**返回；未命中的主机名不出现在结果中
   ```json
-  { "code": "success", "message": "Success", "data": [ {主机对象}, ... ] }
+  { "code": "success", "message": "成功", "data": [ {主机对象}, ... ] }
   ```
 
 ---
@@ -184,7 +184,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   ```json
   {
     "code": "success",
-    "message": "Success",
+    "message": "成功",
     "data": {
       "data": [ {主机对象}, ... ],
       "total": 150,
@@ -226,7 +226,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   ```json
   {
     "code": "success",
-    "message": "Success",
+    "message": "成功",
     "data": [
       {
         "id": 217,
@@ -264,7 +264,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   ```json
   {
     "code": "success",
-    "message": "Success",
+    "message": "成功",
     "data": [
       {
         "ip": "203.0.113.40",
@@ -326,7 +326,7 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
   ```json
   {
     "code": "success",
-    "message": "Success",
+    "message": "成功",
     "data": {
       "dns_server": "223.5.5.5",
       "results": [
@@ -362,10 +362,10 @@ DAO 层读取时已自动还原中文；旧库无 IPv6 字段，IPv6 地址由�
 
 | 场景 | HTTP 状态码 | code | 示例 message |
 |---|---|---|---|
-| 缺少 JSON body | 400 | `Validation_Error` | `JSON body required` |
+| 缺少 JSON body | 400 | `Validation_Error` | `请求体必须为 JSON` |
 | 参数校验失败（空列表/超长/非法字符等） | 400 | `Validation_Error` | `Too many hostnames (max 100)` |
-| 未携带 token / token 无效或过期 | 401 | `Invalid_Token` | `This token is invalid or expired. Please log in again.` |
-| 旧库查询失败 | 400 | `Validation_Error` | `Database query failed: ...`（Service 层统一包装） |
+| 未携带 token / token 无效或过期 | 401 | `Invalid_Token` | `登录凭证无效或已过期，请重新登录` |
+| 旧库查询失败 | 503 | `Service_Unavailable` | `数据库服务暂时不可用，请稍后重试`（DatabaseError 统一渲染，原始错误只进服务端日志） |
 
 错误响应示例：
 

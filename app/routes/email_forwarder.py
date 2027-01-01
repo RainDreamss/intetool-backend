@@ -66,7 +66,7 @@ def get_mailbox(mailbox_id: int):
 def create_mailbox():
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     
     operator_id = getattr(request, 'current_user_id', None)
     req = CreateMailboxRequest(**data)
@@ -81,7 +81,7 @@ def create_mailbox():
 def update_mailbox(mailbox_id: int):
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = UpdateMailboxRequest(**data)
     mailbox = EmailForwarderService.update_mailbox(operator_id, mailbox_id, req)
@@ -128,7 +128,7 @@ def get_notification_bot(bot_id: int):
 def create_notification_bot():
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = CreateNotificationBotRequest(**data)
     bot = EmailForwarderService.create_notification_bot(operator_id, req)
@@ -142,7 +142,7 @@ def create_notification_bot():
 def update_notification_bot(bot_id: int):
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = UpdateNotificationBotRequest(**data)
     bot = EmailForwarderService.update_notification_bot(operator_id, bot_id, req)
@@ -171,11 +171,11 @@ def list_forward_rules():
     pagination = PaginationQuery(**request.args)
     mailbox_id = request.args.get('mailbox_id')
     if mailbox_id is None:
-        raise ValidationError("mailbox_id is required")
+        raise ValidationError("缺少必填参数 mailbox_id")
     try:
         mailbox_id = int(mailbox_id)
     except ValueError:
-        raise ValidationError("mailbox_id must be integer")
+        raise ValidationError("mailbox_id 必须为整数")
     ############################################################################
     is_active = request.args.get('is_active')
     if is_active is not None:
@@ -206,7 +206,7 @@ def get_forward_rule(rule_id: int):
 def create_forward_rule():
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = CreateForwardRuleRequest(**data)
     rule = EmailForwarderService.create_forward_rule(operator_id, req)
@@ -220,7 +220,7 @@ def create_forward_rule():
 def update_forward_rule(rule_id: int):
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = UpdateForwardRuleRequest(**data)
     rule = EmailForwarderService.update_forward_rule(operator_id, rule_id, req)
@@ -249,11 +249,11 @@ def list_shield_rules():
     pagination = PaginationQuery(**request.args)
     mailbox_id = request.args.get('mailbox_id')
     if mailbox_id is None:
-        raise ValidationError("mailbox_id is required")
+        raise ValidationError("缺少必填参数 mailbox_id")
     try:
         mailbox_id = int(mailbox_id)
     except ValueError:
-        raise ValidationError("mailbox_id must be integer")
+        raise ValidationError("mailbox_id 必须为整数")
     is_active = request.args.get('is_active')
     if is_active is not None:
         is_active = is_active.lower() in ('true', '1', 'yes')
@@ -283,7 +283,7 @@ def get_shield_rule(rule_id: int):
 def create_shield_rule():
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = CreateShieldRuleRequest(**data)
     rule = EmailForwarderService.create_shield_rule(operator_id, req)
@@ -297,7 +297,7 @@ def create_shield_rule():
 def update_shield_rule(rule_id: int):
     data = request.get_json()
     if not data:
-        raise ValidationError("JSON body required")
+        raise ValidationError("请求体必须为 JSON")
     operator_id = getattr(request, 'current_user_id', None)
     req = UpdateShieldRuleRequest(**data)
     rule = EmailForwarderService.update_shield_rule(operator_id, rule_id, req)

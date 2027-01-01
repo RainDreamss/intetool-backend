@@ -65,7 +65,7 @@ class EmailForwarderService:
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
-            raise ConflictError("Mailbox with this email already exists")
+            raise ConflictError("该邮箱地址的邮箱账号已存在")
         except SQLAlchemyError as e:
             log_user_action(
                 action='create_mailbox',
@@ -89,7 +89,7 @@ class EmailForwarderService:
     def get_mailbox(mailbox_id: int) -> MailboxResponse:
         mailbox_dict = MailboxAccountDAO.get_mailbox_by_id(mailbox_id)
         if not mailbox_dict:
-            raise ResourceNotFoundError("MailboxAccount", mailbox_id)
+            raise ResourceNotFoundError("邮箱账号", mailbox_id)
         return MailboxResponse(**mailbox_dict)
 
     @staticmethod
@@ -119,7 +119,7 @@ class EmailForwarderService:
         if not update_data:
             current = MailboxAccountDAO.get_mailbox_by_id(mailbox_id)
             if not current:
-                raise ResourceNotFoundError("MailboxAccount", mailbox_id)
+                raise ResourceNotFoundError("邮箱账号", mailbox_id)
             log_user_action(
                 action='update_mailbox',
                 operator_id=operator_id,
@@ -132,7 +132,7 @@ class EmailForwarderService:
         try:
             updated_dict = MailboxAccountDAO.update_mailbox(mailbox_id, update_data)
             if not updated_dict:
-                raise ResourceNotFoundError("MailboxAccount", mailbox_id)
+                raise ResourceNotFoundError("邮箱账号", mailbox_id)
         except IntegrityError:
             log_user_action(
                 action='update_mailbox',
@@ -143,7 +143,7 @@ class EmailForwarderService:
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
-            raise ConflictError("Update conflicts with existing mailbox")
+            raise ConflictError("更新与现有邮箱账号冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_mailbox',
@@ -172,7 +172,7 @@ class EmailForwarderService:
     ) -> MailboxResponse:
         deleted_dict = MailboxAccountDAO.delete_mailbox(mailbox_id)
         if not deleted_dict:
-            raise ResourceNotFoundError("MailboxAccount", mailbox_id)
+            raise ResourceNotFoundError("邮箱账号", mailbox_id)
 
         log_user_action(
             action='delete_mailbox',
@@ -195,7 +195,7 @@ class EmailForwarderService:
         data = request.model_dump()
         bot = NotificationBotDAO._get_bot_model_by_id(data['bot_id'])
         if bot is None:
-            raise ValidationError(f"Notification bot with id {data['bot_id']} does not exist")
+            raise ValidationError(f"通知机器人不存在（ID：{data['bot_id']}）")
         try:
             rule_dict = ForwardRuleDAO.create_rule(data)
         except IntegrityError as e:
@@ -206,7 +206,7 @@ class EmailForwarderService:
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
-            raise ConflictError("Forward rule creation failed due to DB constraint")
+            raise ConflictError("转发规则创建失败：数据约束冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='create_forward_rule',
@@ -230,7 +230,7 @@ class EmailForwarderService:
     def get_forward_rule(rule_id: int) -> ForwardRuleResponse:
         rule_dict = ForwardRuleDAO.get_rule_by_id(rule_id)
         if not rule_dict:
-            raise ResourceNotFoundError("ForwardRule", rule_id)
+            raise ResourceNotFoundError("转发规则", rule_id)
         return ForwardRuleResponse(**rule_dict)
 
     @staticmethod
@@ -262,7 +262,7 @@ class EmailForwarderService:
         if not update_data:
             current = ForwardRuleDAO.get_rule_by_id(rule_id)
             if not current:
-                raise ResourceNotFoundError("ForwardRule", rule_id)
+                raise ResourceNotFoundError("转发规则", rule_id)
             log_user_action(
                 action='update_forward_rule',
                 operator_id=operator_id,
@@ -275,7 +275,7 @@ class EmailForwarderService:
         try:
             updated_dict = ForwardRuleDAO.update_rule(rule_id, update_data)
             if not updated_dict:
-                raise ResourceNotFoundError("ForwardRule", rule_id)
+                raise ResourceNotFoundError("转发规则", rule_id)
         except IntegrityError:
             log_user_action(
                 action='update_forward_rule',
@@ -286,7 +286,7 @@ class EmailForwarderService:
                 status='failed',
                 error='Update caused DB constraint violation'
             )
-            raise ConflictError("Forward rule update failed due to constraint")
+            raise ConflictError("转发规则更新失败：数据约束冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_forward_rule',
@@ -315,7 +315,7 @@ class EmailForwarderService:
     ) -> ForwardRuleResponse:
         deleted_dict = ForwardRuleDAO.delete_rule(rule_id)
         if not deleted_dict:
-            raise ResourceNotFoundError("ForwardRule", rule_id)
+            raise ResourceNotFoundError("转发规则", rule_id)
 
         log_user_action(
             action='delete_forward_rule',
@@ -364,7 +364,7 @@ class EmailForwarderService:
     def get_shield_rule(rule_id: int) -> ShieldRuleResponse:
         rule_dict = ShieldRuleDAO.get_shield_rule_by_id(rule_id)
         if not rule_dict:
-            raise ResourceNotFoundError("ShieldRule", rule_id)
+            raise ResourceNotFoundError("屏蔽规则", rule_id)
         return ShieldRuleResponse(**rule_dict)
 
     @staticmethod
@@ -398,7 +398,7 @@ class EmailForwarderService:
         if not update_data:
             current = ShieldRuleDAO.get_shield_rule_by_id(rule_id)
             if not current:
-                raise ResourceNotFoundError("ShieldRule", rule_id)
+                raise ResourceNotFoundError("屏蔽规则", rule_id)
             log_user_action(
                 action='update_shield_rule',
                 operator_id=operator_id,
@@ -411,7 +411,7 @@ class EmailForwarderService:
         try:
             updated_dict = ShieldRuleDAO.update_shield_rule(rule_id, update_data)
             if not updated_dict:
-                raise ResourceNotFoundError("ShieldRule", rule_id)
+                raise ResourceNotFoundError("屏蔽规则", rule_id)
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_shield_rule',
@@ -440,7 +440,7 @@ class EmailForwarderService:
     ) -> ShieldRuleResponse:
         deleted_dict = ShieldRuleDAO.delete_shield_rule(rule_id)
         if not deleted_dict:
-            raise ResourceNotFoundError("ShieldRule", rule_id)
+            raise ResourceNotFoundError("屏蔽规则", rule_id)
 
         log_user_action(
             action='delete_shield_rule',
@@ -498,7 +498,7 @@ class EmailForwarderService:
                 status='failed',
                 error='URL already exists'
             )
-            raise ConflictError("Bot with this URL already exists")
+            raise ConflictError("该 URL 的通知机器人已存在")
         try:
             bot_dict = NotificationBotDAO.create_bot(data)
         except IntegrityError as e:
@@ -509,7 +509,7 @@ class EmailForwarderService:
                 status='failed',
                 error=f'Integrity error: {str(e)}'
             )
-            raise ConflictError("Bot name or URL already exists")
+            raise ConflictError("通知机器人名称或 URL 已存在")
         except SQLAlchemyError as e:
             log_user_action(
                 action='create_notification_bot',
@@ -533,7 +533,7 @@ class EmailForwarderService:
     def get_notification_bot(bot_id: int) -> NotificationBotResponse:
         bot_dict = NotificationBotDAO.get_bot_by_id(bot_id)
         if not bot_dict:
-            raise ResourceNotFoundError("NotificationBot", bot_id)
+            raise ResourceNotFoundError("通知机器人", bot_id)
         return NotificationBotResponse(**bot_dict)
 
     @staticmethod
@@ -574,13 +574,13 @@ class EmailForwarderService:
                     status='failed',
                     error='URL already exists'
                 )
-                raise ConflictError("Bot with this URL already exists")
+                raise ConflictError("该 URL 的通知机器人已存在")
         # clean_data = {k: v for k, v in update_data.items() if v is not None}
 
         if not update_data:
             current = NotificationBotDAO.get_bot_by_id(bot_id)
             if not current:
-                raise ResourceNotFoundError("NotificationBot", bot_id)
+                raise ResourceNotFoundError("通知机器人", bot_id)
             log_user_action(
                 action='update_notification_bot',
                 operator_id=operator_id,
@@ -593,7 +593,7 @@ class EmailForwarderService:
         try:
             updated_dict = NotificationBotDAO.update_bot(bot_id, update_data)
             if not updated_dict:
-                raise ResourceNotFoundError("NotificationBot", bot_id)
+                raise ResourceNotFoundError("通知机器人", bot_id)
         except IntegrityError:
             log_user_action(
                 action='update_notification_bot',
@@ -604,7 +604,7 @@ class EmailForwarderService:
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
-            raise ConflictError("Bot update conflicts with existing record")
+            raise ConflictError("通知机器人更新与现有记录冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_notification_bot',
@@ -633,7 +633,7 @@ class EmailForwarderService:
     ) -> NotificationBotResponse:
         deleted_dict = NotificationBotDAO.delete_bot(bot_id)
         if not deleted_dict:
-            raise ResourceNotFoundError("NotificationBot", bot_id)
+            raise ResourceNotFoundError("通知机器人", bot_id)
 
         log_user_action(
             action='delete_notification_bot',

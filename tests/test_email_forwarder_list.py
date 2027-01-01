@@ -271,7 +271,7 @@ def test_forward_missing_mailbox_id_still_400(client, admin_headers):
     assert resp.status_code == 400
     body = resp.get_json()
     assert body["code"] == "Validation_Error"
-    assert "mailbox_id is required" in body["message"]
+    assert "缺少必填参数 mailbox_id" in body["message"]
 
 
 def test_forward_rule_name_overlong_400(client, admin_headers, seeded):
@@ -347,7 +347,7 @@ def test_shield_missing_mailbox_id_still_400(client, admin_headers):
     assert resp.status_code == 400
     body = resp.get_json()
     assert body["code"] == "Validation_Error"
-    assert "mailbox_id is required" in body["message"]
+    assert "缺少必填参数 mailbox_id" in body["message"]
 
 
 def test_shield_search_overlong_400(client, admin_headers, seeded):

@@ -11,11 +11,11 @@ bp = Blueprint('auth', __name__)
 def login():
     data = request.get_json()
     if not data:
-        raise ValidationError("Request body is required")
+        raise ValidationError("请求体必须为 JSON")
 
     # 触发 Pydantic 验证（自动处理缺失/空值）
     req = LoginRequest(**data)
 
     # AuthService.login 应在失败时抛 AuthenticationError
     result = AuthService.login(req.username, req.password)
-    return api_response(message="Login successful", data=result)
+    return api_response(message="登录成功", data=result)

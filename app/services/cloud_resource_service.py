@@ -43,15 +43,15 @@ class CloudResourceService:
                    sleep_seconds: Optional[float] = None) -> ResourceSyncResponse:
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         provider = account.cloud_provider
         if provider not in cid_data_service.RESOURCE_SYNC_SUPPORTED_PROVIDERS:
             raise ValidationError(
-                f"resource inventory sync is not yet available for provider '{provider}' "
-                f"(supported: {', '.join(cid_data_service.RESOURCE_SYNC_SUPPORTED_PROVIDERS)})"
+                f"provider '{provider}' 暂不支持资产清单同步"
+                f"（支持：{', '.join(cid_data_service.RESOURCE_SYNC_SUPPORTED_PROVIDERS)}）"
             )
         if ResourceSyncDAO.has_unfinished(account_en_name):
-            raise ConflictError("A resource sync task is already pending/running for this account")
+            raise ConflictError("该账号已有等待中或运行中的资产同步任务")
 
         sync = ResourceSyncDAO.create(account_en_name, provider, created_by=operator_id)
         # 提前 commit：后台线程的独立 session 必须能看到这一行（见模块 docstring）
@@ -79,7 +79,7 @@ class CloudResourceService:
             sync.error = 'superseded by a concurrent submission'
             sync.finished_at = _utcnow()
             db.session.commit()
-            raise ConflictError("A resource sync task is already running for this account")
+            raise ConflictError("该账号已有运行中的资产同步任务")
         return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
 
     # ------------------------------------------------------------------
@@ -165,14 +165,14 @@ class CloudResourceService:
                 return  # 探测本身失败（网络/权限）不拦截，交给一致性校验兜底
             if status.get('ServiceStatus') != 'Enabled':
                 raise ValidationError(
-                    "Aliyun ResourceCenter is not enabled for this account. "
+                    "该账号未开通阿里云资源中心（ResourceCenter）。"
                     "开通为一次性免费操作，需主账号或为子用户额外授权 "
                     "(EnableResourceCenter + ram:CreateServiceLinkedRole)，开通后等待初始化完成再同步。"
                 )
             initial = status.get('InitialStatus')
             if initial not in (None, 'Finished'):
                 raise ValidationError(
-                    f"Aliyun ResourceCenter is initializing (InitialStatus={initial}), retry later"
+                    f"阿里云资源中心正在初始化（InitialStatus={initial}），请稍后重试"
                 )
             return
         if account.cloud_provider == 'volcengine':
@@ -258,7 +258,7 @@ class CloudResourceService:
     def get_sync(cls, sync_id: int) -> ResourceSyncResponse:
         sync = ResourceSyncDAO.get_by_id(sync_id)
         if not sync:
-            raise ResourceNotFoundError("ResourceSync", sync_id)
+            raise ResourceNotFoundError("资产同步任务", sync_id)
         return ResourceSyncResponse(**ResourceSyncDAO.serialize(sync))
 
     @classmethod
@@ -266,9 +266,9 @@ class CloudResourceService:
         """协作式取消：置 cancel_requested，任务线程在检查点收尾（拉取中无法立即中断）。"""
         sync = ResourceSyncDAO.get_by_id(sync_id)
         if not sync:
-            raise ResourceNotFoundError("ResourceSync", sync_id)
+            raise ResourceNotFoundError("资产同步任务", sync_id)
         if sync.status not in ('pending', 'running'):
-            raise ConflictError(f"task already finished with status '{sync.status}'")
+            raise ConflictError(f"任务已结束（状态：'{sync.status}'）")
         sync.cancel_requested = True
         db.session.commit()
         log_user_action(action='cancel_resource_sync', operator_id=operator_id,
@@ -320,5 +320,5 @@ class CloudResourceService:
     def _require_account(cls, account_en_name: str):
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         return account

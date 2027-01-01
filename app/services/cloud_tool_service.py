@@ -286,9 +286,9 @@ def query_ip_instance_info(
     # 获取账号信息
     account = CloudAccountDAO.get_by_id(account_id)
     if not account:
-        raise ResourceNotFoundError(resource_type="CloudAccount", resource_id=account_id)
+        raise ResourceNotFoundError(resource_type="云账号", resource_id=account_id)
     if account.cloud_provider != "aliyun":
-        raise ValidationError(message="Only support Aliyun account")
+        raise ValidationError(message="仅支持阿里云账号")
 
     # 调用内部函数获取数据
     items = _query_ip_instance_info_internal(
@@ -763,13 +763,13 @@ def query_volcengine_regions(account: Optional[str] = None) -> List[Dict[str, An
     if account:
         cred_model = CloudAccountDAO.get_by_en_name(account)
         if not cred_model:
-            raise ValidationError(f"Account '{account}' not found")
+            raise ValidationError(f"云账号 '{account}' 不存在")
         if cred_model.cloud_provider != 'volcengine':
-            raise ValidationError(f"Account '{account}' is not a volcengine account")
+            raise ValidationError(f"账号 '{account}' 不是火山引擎账号")
     else:
         accounts, _ = CloudAccountDAO.list_accounts(cloud_provider='volcengine', page=1, per_page=1)
         if not accounts:
-            raise ResourceNotFoundError("Volcengine account")
+            raise ResourceNotFoundError("火山引擎账号")
         cred_model = accounts[0]
 
     client = VolcECS(access_key=cred_model.ak, secret_key=cred_model.sk)

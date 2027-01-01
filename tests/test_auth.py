@@ -43,7 +43,7 @@ def test_login_without_json_content_type(client):
 
 
 def test_login_empty_json_body(client):
-    # JSON null body：走路由层 ValidationError（Request body is required）
+    # JSON null body：走路由层 ValidationError（请求体必须为 JSON）
     resp = client.post("/api/auth", data="null", content_type="application/json")
     assert resp.status_code == 400
     assert resp.get_json()["code"] == "Validation_Error"

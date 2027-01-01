@@ -119,14 +119,14 @@ class AlarmScanService:
         if req.account_en_name:
             account = CloudAccountDAO.get_by_en_name(req.account_en_name)
             if not account:
-                raise ResourceNotFoundError("CloudAccount", req.account_en_name)
+                raise ResourceNotFoundError("云账号", req.account_en_name)
             if account.cloud_provider != req.provider:
                 raise ValidationError(
-                    f"provider '{req.provider}' does not match account "
-                    f"'{req.account_en_name}' provider '{account.cloud_provider}'")
+                    f"provider '{req.provider}' 与账号 '{req.account_en_name}' "
+                    f"的 provider '{account.cloud_provider}' 不一致")
         if ScanProfileDAO.get_by_scope_name(req.provider, req.account_en_name, req.name):
             raise ConflictError(
-                "a profile with this name already exists for the same provider/account scope")
+                "同一 provider/账号范围内已存在同名过滤配置")
         profile = ScanProfileDAO.create(
             name=req.name, provider=req.provider,
             account_en_name=req.account_en_name,
@@ -142,12 +142,12 @@ class AlarmScanService:
                        operator_id: Optional[int]) -> ScanProfileResponse:
         profile = ScanProfileDAO.get_by_id(profile_id)
         if not profile:
-            raise ResourceNotFoundError("ScanProfile", profile_id)
+            raise ResourceNotFoundError("过滤配置", profile_id)
         if req.name is not None and req.name != profile.name:
             if ScanProfileDAO.get_by_scope_name(profile.provider,
                                                 profile.account_en_name, req.name):
                 raise ConflictError(
-                    "a profile with this name already exists for the same provider/account scope")
+                    "同一 provider/账号范围内已存在同名过滤配置")
             profile.name = req.name
         if req.config is not None:
             profile.config_json = json.dumps(req.config.model_dump(), ensure_ascii=False)
@@ -162,7 +162,7 @@ class AlarmScanService:
     def delete_profile(cls, profile_id: int, operator_id: Optional[int]) -> None:
         profile = ScanProfileDAO.get_by_id(profile_id)
         if not profile:
-            raise ResourceNotFoundError("ScanProfile", profile_id)
+            raise ResourceNotFoundError("过滤配置", profile_id)
         ScanProfileDAO.delete(profile)
         db.session.commit()
         log_user_action(action='delete_scan_profile', operator_id=operator_id,
@@ -187,15 +187,15 @@ class AlarmScanService:
         if profile_id is not None:
             profile = ScanProfileDAO.get_by_id(profile_id)
             if not profile:
-                raise ResourceNotFoundError("ScanProfile", profile_id)
+                raise ResourceNotFoundError("过滤配置", profile_id)
             if profile.provider != provider:
                 raise ValidationError(
-                    f"profile #{profile_id} is for provider '{profile.provider}', "
-                    f"but account provider is '{provider}'")
+                    f"过滤配置 #{profile_id} 属于 provider '{profile.provider}'，"
+                    f"但账号 provider 为 '{provider}'")
             if profile.account_en_name not in (None, account_en_name):
                 raise ValidationError(
-                    f"profile #{profile_id} belongs to account "
-                    f"'{profile.account_en_name}', not '{account_en_name}'")
+                    f"过滤配置 #{profile_id} 属于账号 "
+                    f"'{profile.account_en_name}'，而非 '{account_en_name}'")
             config = json.loads(profile.config_json) if profile.config_json else {}
             return profile.id, config
         profile = ScanProfileDAO.resolve(provider, account_en_name)
@@ -214,7 +214,7 @@ class AlarmScanService:
         """
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         resolved_id, _cfg = cls.resolve_profile(account.cloud_provider, account_en_name, None)
         profile = ScanProfileDAO.get_by_id(resolved_id) if resolved_id is not None else None
         if profile is None:
@@ -238,24 +238,24 @@ class AlarmScanService:
                    profile_id: Optional[int], scope: ScanScope) -> ScanResponse:
         account = CloudAccountDAO.get_by_en_name(account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_en_name)
+            raise ResourceNotFoundError("云账号", account_en_name)
         provider = account.cloud_provider
 
         resource_sync = ResourceSyncDAO.get_latest_usable(account_en_name)
         if not resource_sync:
             raise ValidationError(
-                "no usable resource snapshot for this account — run POST "
-                "/api/resources/sync first (a 'partial' snapshot is usable with caution)")
+                "该账号没有可用的资产快照，请先调用 POST "
+                "/api/resources/sync（'partial' 快照可谨慎使用）")
         alarm_sync = AlarmRuleSyncDAO.get_latest_usable(account_en_name)
         if not alarm_sync:
             raise ValidationError(
-                "no successful alarm rule sync for this account — run POST "
-                "/api/alarm-rules/sync first")
+                "该账号没有成功的告警规则同步，请先调用 POST "
+                "/api/alarm-rules/sync")
 
         resolved_profile_id, _cfg = cls.resolve_profile(provider, account_en_name, profile_id)
 
         if ScanDAO.has_unfinished(account_en_name):
-            raise ConflictError("A scan task is already pending/running for this account")
+            raise ConflictError("该账号已有等待中或运行中的扫描任务")
 
         scan = ScanDAO.create(
             account_en_name, provider,
@@ -276,7 +276,7 @@ class AlarmScanService:
             scan.error = 'superseded by a concurrent submission'
             scan.finished_at = _utcnow()
             db.session.commit()
-            raise ConflictError("A scan task is already running for this account")
+            raise ConflictError("该账号已有运行中的扫描任务")
         return ScanResponse(**ScanDAO.serialize(scan))
 
     # ------------------------------------------------------------------
@@ -351,8 +351,8 @@ class AlarmScanService:
 
             warning = None
             if stats["parse_error_rows"]:
-                warning = (f"{stats['parse_error_rows']} association row(s) with "
-                           f"scope=PARSE_ERROR were excluded from coverage judgement")
+                warning = (f"{stats['parse_error_rows']} 条关联记录（scope=PARSE_ERROR）"
+                           f"已排除在覆盖判定之外")
             cls._finish(scan, 'success', warning=warning)
             logger.info("scan #%s finished: %s", scan.id, stats)
         except Exception as exc:  # noqa: BLE001 —— 任务线程必须全兜底
@@ -510,7 +510,7 @@ class AlarmScanService:
     def get_scan(cls, scan_id: int) -> ScanResponse:
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
-            raise ResourceNotFoundError("Scan", scan_id)
+            raise ResourceNotFoundError("扫描任务", scan_id)
         data = ScanDAO.serialize(scan)
         # additive：三桶计数随当前屏蔽状态与时间实时计算（不写回 stats_json）
         data["disposition_summary"] = ScanShieldDAO.count_dispositions(
@@ -521,9 +521,9 @@ class AlarmScanService:
     def cancel_scan(cls, scan_id: int, operator_id: Optional[int]) -> ScanResponse:
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
-            raise ResourceNotFoundError("Scan", scan_id)
+            raise ResourceNotFoundError("扫描任务", scan_id)
         if scan.status not in ('pending', 'running'):
-            raise ConflictError(f"task already finished with status '{scan.status}'")
+            raise ConflictError(f"任务已结束（状态：'{scan.status}'）")
         scan.cancel_requested = True
         db.session.commit()
         log_user_action(action='cancel_alarm_scan', operator_id=operator_id,
@@ -538,7 +538,7 @@ class AlarmScanService:
                       ) -> Tuple[List[ScanFindingResponse], int]:
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
-            raise ResourceNotFoundError("Scan", scan_id)
+            raise ResourceNotFoundError("扫描任务", scan_id)
         findings, total = ScanFindingDAO.list_findings(
             scan_id, finding_type=finding_type, resource_type=resource_type,
             region=region, keyword=keyword,
@@ -565,11 +565,11 @@ class AlarmScanService:
         """
         scan = ScanDAO.get_by_id(scan_id)
         if not scan:
-            raise ResourceNotFoundError("Scan", scan_id)
+            raise ResourceNotFoundError("扫描任务", scan_id)
         if scan.status != 'success':
             raise ConflictError(
-                f"scan #{scan_id} has not finished successfully "
-                f"(status='{scan.status}'), nothing to export")
+                f"扫描 #{scan_id} 尚未成功完成"
+                f"（状态：'{scan.status}'），无可导出内容")
 
         wb = Workbook()
         ws = wb.active
@@ -644,7 +644,7 @@ class AlarmScanService:
     def create_ns_map(cls, req: NsTypeMapCreateRequest,
                       operator_id: Optional[int]) -> NsTypeMapResponse:
         if NsTypeMapDAO.get_by_key(req.provider, req.namespace, req.resource_type_pattern):
-            raise ConflictError("this (provider, namespace, pattern) mapping already exists")
+            raise ConflictError("该（provider, namespace, pattern）映射已存在")
         entry = NsTypeMapDAO.create(req.provider, req.namespace,
                                     req.resource_type_pattern, req.note)
         db.session.commit()
@@ -657,7 +657,7 @@ class AlarmScanService:
                       operator_id: Optional[int]) -> NsTypeMapResponse:
         entry = NsTypeMapDAO.get_by_id(map_id)
         if not entry:
-            raise ResourceNotFoundError("AlarmNsTypeMap", map_id)
+            raise ResourceNotFoundError("命名空间类型映射", map_id)
         if req.namespace is not None:
             entry.namespace = req.namespace
         if req.resource_type_pattern is not None:
@@ -667,7 +667,7 @@ class AlarmScanService:
         duplicate = NsTypeMapDAO.get_by_key(entry.provider, entry.namespace,
                                             entry.resource_type_pattern)
         if duplicate and duplicate.id != entry.id:
-            raise ConflictError("this (provider, namespace, pattern) mapping already exists")
+            raise ConflictError("该（provider, namespace, pattern）映射已存在")
         db.session.commit()
         log_user_action(action='update_ns_type_map', operator_id=operator_id,
                         target_type='alarm_ns_type_map', target_id=entry.id)
@@ -677,7 +677,7 @@ class AlarmScanService:
     def delete_ns_map(cls, map_id: int, operator_id: Optional[int]) -> None:
         entry = NsTypeMapDAO.get_by_id(map_id)
         if not entry:
-            raise ResourceNotFoundError("AlarmNsTypeMap", map_id)
+            raise ResourceNotFoundError("命名空间类型映射", map_id)
         NsTypeMapDAO.delete(entry)
         db.session.commit()
         log_user_action(action='delete_ns_type_map', operator_id=operator_id,
@@ -690,10 +690,10 @@ class AlarmScanService:
     def create_schedule(cls, req: ScanScheduleCreateRequest,
                         operator_id: Optional[int]) -> ScanScheduleResponse:
         if not CloudAccountDAO.get_by_en_name(req.account):
-            raise ResourceNotFoundError("CloudAccount", req.account)
+            raise ResourceNotFoundError("云账号", req.account)
         if req.profile_id is not None and not ScanProfileDAO.get_by_id(req.profile_id):
             raise ValidationError(
-                f"ScanProfile with ID {req.profile_id} not found")
+                f"过滤配置（ID：{req.profile_id}）不存在")
         if ScanScheduleDAO.get_by_account(req.account):
             # 用户可见 message 中文（新代码约定；存量英文 message 统一化另立批次）
             raise ConflictError("该账号已存在定时扫描计划（每账号最多一条）")
@@ -714,7 +714,7 @@ class AlarmScanService:
                         operator_id: Optional[int]) -> ScanScheduleResponse:
         schedule = ScanScheduleDAO.get_by_id(schedule_id)
         if not schedule:
-            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+            raise ResourceNotFoundError("定时扫描计划", schedule_id)
         updates: Dict[str, Any] = {}
         # NOT NULL 列的显式 null 视为未提供（可清除的只有 profile_id / scope，见下）
         for key in ('enabled', 'interval_minutes'):
@@ -723,7 +723,7 @@ class AlarmScanService:
         if 'profile_id' in req.model_fields_set:
             if req.profile_id is not None and not ScanProfileDAO.get_by_id(req.profile_id):
                 raise ValidationError(
-                    f"ScanProfile with ID {req.profile_id} not found")
+                    f"过滤配置（ID：{req.profile_id}）不存在")
             updates['profile_id'] = req.profile_id
         if 'scope' in req.model_fields_set:
             updates['scope'] = (
@@ -739,7 +739,7 @@ class AlarmScanService:
                         operator_id: Optional[int]) -> None:
         schedule = ScanScheduleDAO.get_by_id(schedule_id)
         if not schedule:
-            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+            raise ResourceNotFoundError("定时扫描计划", schedule_id)
         ScanScheduleDAO.delete(schedule)
         db.session.commit()
         log_user_action(action='delete_scan_schedule', operator_id=operator_id,
@@ -749,7 +749,7 @@ class AlarmScanService:
     def get_schedule(cls, schedule_id: int) -> ScanScheduleResponse:
         schedule = ScanScheduleDAO.get_by_id(schedule_id)
         if not schedule:
-            raise ResourceNotFoundError("ScanSchedule", schedule_id)
+            raise ResourceNotFoundError("定时扫描计划", schedule_id)
         return ScanScheduleResponse(**ScanScheduleDAO.serialize(schedule))
 
     @classmethod
@@ -831,7 +831,7 @@ class ScanShieldService:
         """创建屏蔽；POST 为 upsert：命中已有行（任何 status）则复活并覆盖字段。"""
         account = CloudAccountDAO.get_by_en_name(req.account_en_name)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", req.account_en_name)
+            raise ResourceNotFoundError("云账号", req.account_en_name)
         resource = ScanShieldDAO.get_active_resource(
             req.account_en_name, req.resource_id)
         if resource is None:
@@ -875,7 +875,7 @@ class ScanShieldService:
         shield = ScanShieldDAO.get_by_id(shield_id)
         if not shield:
             # 404 沿用全仓英文模板类（同 ScanSchedule/Scan 先例），中文化随存量批次统一转
-            raise ResourceNotFoundError("ScanShield", shield_id)
+            raise ResourceNotFoundError("屏蔽记录", shield_id)
         if shield.status != 'active':
             raise ValidationError("该屏蔽已失效或已解除，请重新创建屏蔽")
 
@@ -903,7 +903,7 @@ class ScanShieldService:
         """软删：置 revoked 保留行；已 revoked 幂等成功。"""
         shield = ScanShieldDAO.get_by_id(shield_id)
         if not shield:
-            raise ResourceNotFoundError("ScanShield", shield_id)
+            raise ResourceNotFoundError("屏蔽记录", shield_id)
         if shield.status != 'revoked':
             shield = ScanShieldDAO.update(shield, {'status': 'revoked'})
         log_user_action(

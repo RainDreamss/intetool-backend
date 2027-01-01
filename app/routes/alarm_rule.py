@@ -24,7 +24,7 @@ def start_sync():
     """发起规则+关联展开同步（后台任务，202 返回任务行，轮询 GET /syncs/<id>）。"""
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = AlarmSyncStartRequest(**data)
     current = request.current_user
     sync = AlarmRuleService.start_sync(

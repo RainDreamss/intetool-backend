@@ -53,7 +53,7 @@ class RemoteHostService:
         """
         remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
         if not remote:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         # 认证参数在建连前准备完毕：密钥解析失败属业务校验错误（400），
         # 不应落入下方建连阶段的 paramiko 异常映射。
@@ -76,10 +76,10 @@ class RemoteHostService:
             ssh.connect(**connect_kwargs)
         except paramiko.AuthenticationException as e:
             ssh.close()
-            raise SSHAuthError("Invalid username or password (stored credential may be outdated)") from e
+            raise SSHAuthError("SSH 用户名或密码错误（存储的凭证可能已过期）") from e
         except (paramiko.SSHException, OSError, TimeoutError) as e:
             ssh.close()
-            raise SSHConnectionError(f"Connection failed: {str(e)}") from e
+            raise SSHConnectionError(f"连接远程主机失败：{str(e)}") from e
 
         # 第二个 try：负责释放，并把「命令执行阶段」的网络故障映射为 SSHConnectionError。
         #
@@ -92,7 +92,7 @@ class RemoteHostService:
         try:
             yield ssh
         except (paramiko.SSHException, OSError, TimeoutError) as e:
-            raise SSHConnectionError(f"SSH command execution failed: {str(e)}") from e
+            raise SSHConnectionError(f"SSH 命令执行失败：{str(e)}") from e
         finally:
             ssh.close()
 
@@ -176,7 +176,7 @@ class RemoteHostService:
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         try:
             with RemoteHostService._ssh_connection_from_id(host_id) as ssh:
@@ -253,7 +253,7 @@ class RemoteHostService:
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
         remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
 
         try:
@@ -342,7 +342,7 @@ class RemoteHostService:
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
         remote = RemoteHostDAO._get_remote_host_model_by_id(host_id)
 
         try:
@@ -379,7 +379,7 @@ class RemoteHostService:
                         results.append({
                             "ip": ip, "hostname": hostname,
                             "status": "failed",
-                            "reason": RemoteHostService._write_failure_reason(err, "Delete 失败")
+                            "reason": RemoteHostService._write_failure_reason(err, "删除失败")
                         })
 
                 success_count = len([r for r in results if r['status'] == 'success'])
@@ -433,11 +433,11 @@ class RemoteHostService:
         per_page = min(max(1, per_page), MAX_PAGE_SIZE)
 
         if not ip and not hostname:
-            raise ValidationError("Please provide at least one of 'ip' or 'hostname' as a query condition")
+            raise ValidationError("请至少提供 'ip' 或 'hostname' 之一作为查询条件")
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         try:
             with RemoteHostService._ssh_connection_from_id(host_id) as ssh:
@@ -561,7 +561,7 @@ class RemoteHostService:
 
     #     host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
     #     if not host_info:
-    #         raise ResourceNotFoundError("RemoteHost", host_id)
+    #         raise ResourceNotFoundError("远程主机", host_id)
 
     #     # 构建目标主机名（用于匹配）
     #     target_hostname = None
@@ -712,7 +712,7 @@ class RemoteHostService:
         per_page = min(max(1, per_page), MAX_PAGE_SIZE)
 
         if not ip_list and not hostname_list:
-            raise ValidationError("At least one of 'ip_list' or 'hostname_list' must be provided")
+            raise ValidationError("请至少提供 'ip_list' 或 'hostname_list' 之一")
 
         # 预处理 hostname_list with base_domain
         target_hostnames = set()
@@ -736,7 +736,7 @@ class RemoteHostService:
 
         host_info = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_info:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         try:
             with RemoteHostService._ssh_connection_from_id(host_id) as ssh:
@@ -868,7 +868,7 @@ class RemoteHostService:
         """根据 ID 获取远程主机信息"""
         host_dict = RemoteHostDAO.get_remote_host_by_id(host_id)
         if not host_dict:
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
         return RemoteHostResponse(**host_dict)
 
     @staticmethod
@@ -902,7 +902,7 @@ class RemoteHostService:
                 status='failed',
                 error='Host and username combination already exists'
             )
-            raise ConflictError("A remote host with this host and username already exists")
+            raise ConflictError("该主机和用户名的远程主机已存在")
         except SQLAlchemyError as e:
             db.session.rollback()
             log_user_action(
@@ -950,7 +950,7 @@ class RemoteHostService:
                 status='failed',
                 error='Remote host not found'
             )
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         update_data = request.model_dump(exclude_unset=True)
         clean_data = {k: v for k, v in update_data.items() if v is not None}
@@ -982,7 +982,7 @@ class RemoteHostService:
             updated_dict = RemoteHostDAO.update_remote_host(host_id, clean_data)
             if not updated_dict:
                 db.session.rollback()
-                raise ResourceNotFoundError("RemoteHost", host_id)
+                raise ResourceNotFoundError("远程主机", host_id)
             db.session.commit()
         except IntegrityError:
             db.session.rollback()
@@ -994,7 +994,7 @@ class RemoteHostService:
                 status='failed',
                 error='Update caused uniqueness conflict (e.g., duplicate host+username)'
             )
-            raise ConflictError("Update conflicts with existing remote host")
+            raise ConflictError("更新与现有远程主机冲突")
         except SQLAlchemyError as e:
             db.session.rollback()
             log_user_action(
@@ -1036,7 +1036,7 @@ class RemoteHostService:
                 status='failed',
                 error='Remote host not found or already deleted'
             )
-            raise ResourceNotFoundError("RemoteHost", host_id)
+            raise ResourceNotFoundError("远程主机", host_id)
 
         try:
             db.session.commit()

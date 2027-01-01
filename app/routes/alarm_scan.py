@@ -43,7 +43,7 @@ def start_scan():
     """发起扫描（后台任务，202 返回任务行；前置：账号已有可用的资产与规则同步）。"""
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ScanStartRequest(**data)
     current = request.current_user
     scan = AlarmScanService.start_scan(
@@ -150,7 +150,7 @@ def resolve_profile():
 def create_profile():
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ScanProfileCreateRequest(**data)
     current = request.current_user
     profile = AlarmScanService.create_profile(req, operator_id=current['id'])
@@ -163,7 +163,7 @@ def create_profile():
 def update_profile(profile_id):
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ScanProfileUpdateRequest(**data)
     current = request.current_user
     profile = AlarmScanService.update_profile(profile_id, req, operator_id=current['id'])
@@ -176,7 +176,7 @@ def update_profile(profile_id):
 def delete_profile(profile_id):
     current = request.current_user
     AlarmScanService.delete_profile(profile_id, operator_id=current['id'])
-    return api_response(message="Deleted")
+    return api_response(message="已删除")
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +197,7 @@ def list_ns_maps():
 def create_ns_map():
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = NsTypeMapCreateRequest(**data)
     current = request.current_user
     entry = AlarmScanService.create_ns_map(req, operator_id=current['id'])
@@ -210,7 +210,7 @@ def create_ns_map():
 def update_ns_map(map_id):
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = NsTypeMapUpdateRequest(**data)
     current = request.current_user
     entry = AlarmScanService.update_ns_map(map_id, req, operator_id=current['id'])
@@ -223,7 +223,7 @@ def update_ns_map(map_id):
 def delete_ns_map(map_id):
     current = request.current_user
     AlarmScanService.delete_ns_map(map_id, operator_id=current['id'])
-    return api_response(message="Deleted")
+    return api_response(message="已删除")
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +253,7 @@ def get_scan_schedule(schedule_id):
 def create_scan_schedule():
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ScanScheduleCreateRequest(**data)
     current = request.current_user
     schedule = AlarmScanService.create_schedule(req, operator_id=current['id'])
@@ -266,7 +266,7 @@ def create_scan_schedule():
 def update_scan_schedule(schedule_id):
     data = request.get_json(silent=True)
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     req = ScanScheduleUpdateRequest(**data)
     current = request.current_user
     schedule = AlarmScanService.update_schedule(
@@ -280,7 +280,7 @@ def update_scan_schedule(schedule_id):
 def delete_scan_schedule(schedule_id):
     current = request.current_user
     AlarmScanService.delete_schedule(schedule_id, operator_id=current['id'])
-    return api_response(message="Deleted")
+    return api_response(message="已删除")
 
 
 # ---------------------------------------------------------------------------

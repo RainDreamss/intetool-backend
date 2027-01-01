@@ -30,7 +30,7 @@ class CloudAccountService:
     def get_account_by_id(account_id: int) -> CloudAccountResponse:
         account = CloudAccountDAO.get_by_id(account_id)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_id)
+            raise ResourceNotFoundError("云账号", account_id)
         return CloudAccountResponse(**CloudAccountDAO.serialize(account))
 
     @staticmethod
@@ -54,7 +54,7 @@ class CloudAccountService:
                 status='failed',
                 error='en_name already exists'
             )
-            raise ConflictError("Cloud account with this English name already exists")
+            raise ConflictError("该英文名称的云账号已存在")
         except SQLAlchemyError as e:
             log_user_action(
                 action='create_cloud_account',
@@ -80,7 +80,7 @@ class CloudAccountService:
     ) -> CloudAccountResponse:
         account = CloudAccountDAO.get_by_id(account_id)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_id)
+            raise ResourceNotFoundError("云账号", account_id)
 
         update_data = request.model_dump(exclude_unset=True)
         clean_data = {k: v for k, v in update_data.items() if v is not None}
@@ -99,7 +99,7 @@ class CloudAccountService:
                 status='failed',
                 error='Update caused uniqueness conflict'
             )
-            raise ConflictError("Update conflicts with existing data")
+            raise ConflictError("更新与现有数据冲突")
         except SQLAlchemyError as e:
             log_user_action(
                 action='update_cloud_account',
@@ -112,7 +112,7 @@ class CloudAccountService:
             raise
 
         if not updated:
-            raise ResourceNotFoundError("CloudAccount", account_id)
+            raise ResourceNotFoundError("云账号", account_id)
 
         log_user_action(
             action='update_cloud_account',
@@ -130,7 +130,7 @@ class CloudAccountService:
     ) -> CloudAccountResponse:
         account = CloudAccountDAO.get_by_id(account_id)
         if not account:
-            raise ResourceNotFoundError("CloudAccount", account_id)
+            raise ResourceNotFoundError("云账号", account_id)
 
         CloudAccountDAO.delete_account(account_id)
 

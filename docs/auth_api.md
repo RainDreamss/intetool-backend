@@ -95,10 +95,10 @@ curl -X POST http://<host>:5000/api/auth \
 
 | 场景 | HTTP | `code` | `message` 示例 |
 |------|------|--------|----------------|
-| 缺少 JSON body | 400 | `Invalid_Request` | `Request body is required` |
+| 缺少 JSON body | 400 | `Validation_Error` | `请求体必须为 JSON` |
 | username/password 缺失或为空 | 400 | `Validation_Error` | Pydantic 校验信息 |
-| 用户名或密码错误 | 401 | `Login_Failed` | `Invalid credentials` |
-| 账号被停用（登录接口） | 401 | `Login_Failed` | `Invalid credentials`（与密码错误不可区分，反账号枚举设计） |
+| 用户名或密码错误 | 401 | `Login_Failed` | `账号或密码错误` |
+| 账号被停用（登录接口） | 401 | `Login_Failed` | `账号或密码错误`（与密码错误不可区分，反账号枚举设计） |
 
 > 登录接口对停用账号统一返回 401 `Login_Failed`，与密码错误不可区分
 > （见 `app/services/user_service.py` 的 `authenticate_user`）。403
@@ -109,7 +109,7 @@ curl -X POST http://<host>:5000/api/auth \
 ```json
 {
   "code": "Login_Failed",
-  "message": "Invalid credentials",
+  "message": "账号或密码错误",
   "data": null,
   "trace_id": "a1b2c3d4e5f6"
 }

@@ -51,7 +51,7 @@ def get_account(account_id):
 def create_account():
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     schema = CloudAccountCreateRequest(**data)
     current = request.current_user
     account = CloudAccountService.create_account(
@@ -67,7 +67,7 @@ def create_account():
 def update_account(account_id):
     data = request.get_json()
     if not data:
-        raise ValidationError('Body required')
+        raise ValidationError('请求体必须为 JSON')
     schema = CloudAccountUpdateRequest(**data)
     current = request.current_user
     account = CloudAccountService.update_account(
@@ -87,4 +87,4 @@ def delete_account(account_id):
         operator_id=current['id'],
         account_id=account_id
     )
-    return api_response(message="Cloud account deleted")
+    return api_response(message="云账号已删除")

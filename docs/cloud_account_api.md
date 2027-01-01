@@ -67,7 +67,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "items": [ {云账号对象}, ... ],
     "pagination": { "page": 1, "per_page": 20, "total": 6, "total_pages": 1 }
@@ -146,7 +146,7 @@
 - **说明**: ⚠️ 硬删除。删除后依赖该账号的功能（cloud_monitor 带宽查询、cloud_tool IP 定位等）将报「账号不存在」
 - **Response**:
   ```json
-  { "code": "success", "message": "Cloud account deleted", "data": null, "trace_id": "..." }
+  { "code": "success", "message": "云账号已删除", "data": null, "trace_id": "..." }
   ```
 
 ---

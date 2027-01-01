@@ -159,7 +159,7 @@ class OperGroupDAO:
         # 只能看到一个含义模糊的 False，无法区分「数据非法」与「DB 写失败」。
         for rec in records:
             if not all(k in rec for k in ['gid', 'op_group', 'owner']):
-                raise ValidationError("Missing required fields: gid, op_group, owner")
+                raise ValidationError("缺少必填字段：gid、op_group、owner")
 
         try:
             objects = [

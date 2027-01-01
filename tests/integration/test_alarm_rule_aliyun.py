@@ -62,7 +62,7 @@ def test_aliyun_alarm_rule_sync_end_to_end(app, client, make_user):
     rule_count = data['rule_count'] or 0
     # 0 规则合法（测试账号规则可能已清理），但必须带 warning 提示权限排查
     if rule_count == 0:
-        assert data['warning'] and 'permission' in data['warning']
+        assert data['warning'] and '权限不足' in data['warning']
 
     # 关联行 scope 只允许平台统一枚举；ALL/PARSE_ERROR 行 resource_id 必为空
     assert set((data['scope_counts'] or {}).keys()) <= {

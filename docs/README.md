@@ -215,7 +215,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": { },
   "trace_id": "5941dff21377"
 }
@@ -238,7 +238,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "items": [ ],
     "pagination": { "page": 1, "per_page": 20, "total": 135, "total_pages": 7 }
@@ -281,7 +281,7 @@
 ```json
 {
   "code": "Resource_Not_Found",
-  "message": "CloudAccount with ID 99 not found",
+  "message": "云账号（ID：99）不存在",
   "data": null,
   "trace_id": "c68c77082209"
 }

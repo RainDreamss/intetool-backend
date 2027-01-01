@@ -65,7 +65,7 @@ def determine_nameservers(dns_server: Optional[str]) -> Tuple[Optional[List[str]
     # 域名形式：先解析成 IP（DNS 协议要求 nameserver 必须是 IP）
     ips = _resolve_via_system(dns_server)
     if not ips:
-        raise ValueError(f"cannot resolve dns_server '{dns_server}'")
+        raise ValueError(f"无法解析 DNS 服务器 '{dns_server}'")
     return ips, f"{dns_server} ({', '.join(ips)})"
 
 

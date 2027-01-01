@@ -149,7 +149,7 @@ class OPSystemService:
         try:
             raw_results = cls._dao.query_host_info_by_hostnames(hostnames)
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         if not raw_results:
             # 可选：是否视为错误？当前按 email_forwarder 风格，空列表是合法结果
@@ -175,7 +175,7 @@ class OPSystemService:
         try:
             raw_results = cls._dao.query_host_info_by_public_ips(public_ips)
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         # DAO 已在数据库侧完成匹配，只返回命中行（不再全表拉取，也无 _ip_set 临时字段）
         enriched_results = cls._enrich_host_data(raw_results)
@@ -188,7 +188,7 @@ class OPSystemService:
         try:
             raw_results = cls._dao.query_host_info_by_series(series_list)
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         if not raw_results:
             return []
@@ -216,7 +216,7 @@ class OPSystemService:
         try:
             raw_results = cls._dao.query_host_info_by_ipv6_addresses(ipv6_addresses)
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         if not raw_results:
             return []
@@ -256,7 +256,7 @@ class OPSystemService:
             # DAO 返回包含分页信息的字典
             raw_result = cls._dao.query_host_info_by_desc_keywords(keywords, page, per_page)
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         raw_results = raw_result.get('results', [])
         if not raw_results:
@@ -283,7 +283,7 @@ class OPSystemService:
                 request.node_id, request.page, request.per_page
             )
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         raw_results = raw_result.get('results', [])
         if not raw_results:
@@ -311,7 +311,7 @@ class OPSystemService:
         try:
             raw_nodes = cls._dao.query_all_nodes()
         except SQLAlchemyError as e:
-            raise DatabaseError("Database query failed", cause=e) from e
+            raise DatabaseError("数据库查询失败", cause=e) from e
 
         nodes = []
         for n in raw_nodes:

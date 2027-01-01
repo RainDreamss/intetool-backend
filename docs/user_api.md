@@ -114,7 +114,7 @@
 ```json
 {
   "code": "success",
-  "message": "Success",
+  "message": "成功",
   "data": {
     "items": [ {用户对象}, ... ],
     "pagination": { "page": 1, "per_page": 20, "total": 57, "total_pages": 3 }
@@ -221,7 +221,7 @@
 - **说明**: ⚠️ **硬删除**，不可恢复。仅需停用请改用 3.4 deactivate
 - **Response**:
   ```json
-  { "code": "success", "message": "User permanently deleted", "data": null, "trace_id": "..." }
+  { "code": "success", "message": "用户已永久删除", "data": null, "trace_id": "..." }
   ```
 
 ---
